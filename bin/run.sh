@@ -1,0 +1,97 @@
+#!/bin/sh
+set -eu
+
+# ZTEPlus RPKG v1 entry script for mihomo.
+# Pure POSIX shell builtins + clean separation between core ELF (/var/tmp tmpfs) and host runtime dir.
+
+SCRIPT_DIR="${0%/*}"
+if [ "${SCRIPT_DIR}" = "$0" ]; then SCRIPT_DIR="."; fi
+PKG_DIR="${RPKG_PKG_DIR:-$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)}"
+DATA_DIR="${RPKG_DATA_DIR:-${PKG_DIR}/data}"
+RUN_DIR="${RPKG_RUNTIME_DIR:-/var/run/zteplus/rpkg-v1/mihomo}"
+
+avail_kb() {
+  _line="$(df -k "$1" 2>/dev/null | tail -n 1 2>/dev/null || true)"
+  [ -n "${_line}" ] || { echo 0; return 0; }
+  set -- ${_line}
+  [ "$#" -ge 4 ] || { echo 0; return 0; }
+  printf '%s\n' "${4}"
+}
+
+SELF_DIR="${RUN_DIR}/self"
+CORE_DIR="/var/tmp/zteplus-mihomo-core"
+
+mkdir -p "${DATA_DIR}" "${RUN_DIR}/core-data" "${SELF_DIR}" "${CORE_DIR}" 2>/dev/null || true
+rm -rf "/tmp/zteplus-mihome-self" 2>/dev/null || true
+
+# Kill leftover orphan mihomo core processes so deleted tmpfs ELF inodes release immediately.
+for p in /proc/[0-9]*/cmdline; do
+  [ -r "$p" ] || continue
+  c=$(tr '\000' ' ' < "$p" 2>/dev/null || true)
+  case "$c" in
+    */mihomo-core*|*/mihome-core*)
+      pid="${p#/proc/}"; pid="${pid%/cmdline}"
+      if [ "${pid}" != "$$" ] && [ -d "/proc/${pid}" ]; then
+        kill -KILL "${pid}" 2>/dev/null || true
+      fi
+      ;;
+  esac
+done
+sleep 1
+
+COMPANION_SRC="${PKG_DIR}/bin/companion.xz"
+MIHOMO_SRC="${PKG_DIR}/bin/mihomo.xz"
+
+[ -f "${COMPANION_SRC}" ] || { echo "mihomo: missing ${COMPANION_SRC}" >&2; exit 1; }
+[ -f "${MIHOMO_SRC}" ] || { echo "mihomo: missing ${MIHOMO_SRC}" >&2; exit 1; }
+
+# Ensure core dir has enough room (>=66 MiB); clean any stale mihomo file if not matching current stamp.
+MIHOMO_SZ="$(wc -c < "${MIHOMO_SRC}" 2>/dev/null | tr -d ' ' || echo 0)"
+CUR_STAMP=""
+[ -f "${CORE_DIR}/mihomo.stamp" ] && IFS= read -r CUR_STAMP < "${CORE_DIR}/mihomo.stamp" || true
+if [ "${CUR_STAMP}" != "${MIHOMO_SZ}" ]; then
+  rm -rf "${CORE_DIR:?}"/* 2>/dev/null || true
+fi
+
+decompress_payload() {
+  src="$1"
+  dst="$2"
+  stamp="${dst}.stamp"
+  tmp="${dst}.tmp.$$"
+  sz="$(wc -c < "$src" 2>/dev/null | tr -d ' ' || echo 0)"
+  cur=""
+  [ -f "$stamp" ] && IFS= read -r cur < "$stamp" || true
+  if [ -x "$dst" ] && [ -s "$dst" ] && [ "$cur" = "$sz" ]; then
+    return 0
+  fi
+  rm -f "$dst" "$stamp" "$tmp"
+  ok=0
+  for cmd in "xzcat" "xz -dc" "unxz -c" "busybox xzcat" "/bin/busybox xzcat" "/sbin/busybox xzcat" "/usr/bin/busybox xzcat" "/lxc/lxclower/bin/busybox xzcat"; do
+    if $cmd < "$src" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+      ok=1
+      break
+    fi
+  done
+  if [ "$ok" != "1" ]; then
+    rm -f "$tmp"
+    echo "mihomo: failed to decompress $src into $dst (free_kb=$(avail_kb "${dst%/*}"))" >&2
+    exit 1
+  fi
+  chmod 0755 "$tmp"
+  mv -f "$tmp" "$dst"
+  printf '%s\n' "$sz" > "${stamp}.tmp.$$"
+  mv -f "${stamp}.tmp.$$" "$stamp"
+}
+
+decompress_payload "${MIHOMO_SRC}" "${CORE_DIR}/mihomo"
+decompress_payload "${COMPANION_SRC}" "${SELF_DIR}/companion"
+
+export MIHOMO_BIN="${CORE_DIR}/mihomo"
+export GOMEMLIMIT="${GOMEMLIMIT:-16MiB}"
+export MIHOMO_CORE_GOMEMLIMIT="${MIHOMO_CORE_GOMEMLIMIT:-72MiB}"
+if [ -f "${PKG_DIR}/bin/mihomo.version" ]; then
+  MIHOMO_BUNDLED_VERSION="$(cat "${PKG_DIR}/bin/mihomo.version" 2>/dev/null | tr -d ' \r\n')"
+  export MIHOMO_BUNDLED_VERSION
+fi
+
+exec "${SELF_DIR}/companion"

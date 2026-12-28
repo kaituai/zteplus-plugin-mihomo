@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>分流代理</title>
+  <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
+  <script src="core.js" defer></script>
+  <script src="modal.js" defer></script>
+  <script src="tab-conns.js" defer></script>
+  <script src="tab-groups.js" defer></script>
+  <script src="tab-nodes.js" defer></script>
+  <script src="tab-rules.js" defer></script>
+  <script src="tab-settings.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="stack">
+
+    <!-- 精简两层顶部主控卡片 -->
+    <section class="card compact-hero">
+      <div class="hero-top">
+        <div class="hero-brand">
+          <div class="row" style="gap:8px;align-items:center;min-width:0">
+            <h1 class="m0">分流代理</h1>
+            <span id="status-badge" class="badge muted">读取中…</span>
+            <span class="muted sm hero-sub" id="statusSubline">内网直连 · 硬件加速保护</span>
+          </div>
+        </div>
+        <div class="hero-controls">
+          <label class="master-pill" title="关闭后全部流量恢复原厂 FFE 硬件直连，面板保持在线">
+            <input type="checkbox" class="toggle" id="masterSwitch">
+            <span id="masterSwitchLabel">代理已开启</span>
+          </label>
+          <div class="tabs" id="modeTabs">
+            <button type="button" data-mode="rule" aria-pressed="true" title="按自定义规则、场景分流与规则库精细分流，国内保留硬件加速">规则分流</button>
+            <button type="button" data-mode="global" aria-pressed="false" title="除内网外，所有外网流量全部走代理隧道">全局代理</button>
+          </div>
+          <button type="button" class="btn ghost" id="btnRefreshAll" title="刷新全部状态">刷新</button>
+        </div>
+      </div>
+
+      <div class="metrics-4">
+        <div class="metric">
+          <small>实时速率（↓ / ↑）</small>
+          <strong id="mSpeed" class="metric-mono">0 B/s ↓ · 0 B/s ↑</strong>
+        </div>
+        <div class="metric">
+          <small>当前主出口（PROXY）</small>
+          <strong id="mExit">-</strong>
+        </div>
+        <div class="metric">
+          <small>活动连接（代理 / 直连）</small>
+          <strong id="mConns">0 / 0</strong>
+        </div>
+        <div class="metric">
+          <small>规则 / 分组 / 节点来源</small>
+          <strong id="mRules">-</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主导航标签 -->
+    <div class="nav-bar">
+      <div class="tabs" id="mainTabs">
+        <button type="button" data-tab="conns" aria-pressed="true">实时连接</button>
+        <button type="button" data-tab="proxy" aria-pressed="false">代理分组</button>
+        <button type="button" data-tab="pool" aria-pressed="false">代理节点</button>
+        <button type="button" data-tab="rules" aria-pressed="false">分流规则</button>
+        <button type="button" data-tab="corecfg" aria-pressed="false">代理设置</button>
+      </div>
+      <div class="muted sm" id="tabHint">实时透视局域网流量 · 一键加规则</div>
+    </div>
+
+    <!-- 1. 实时连接与内核日志（默认首页） -->
+    <section id="tab-conns" class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="row" style="gap:10px;align-items:center">
+              <div class="tabs" id="connSubTabs">
+                <button type="button" data-sub="conns" aria-pressed="true">实时连接</button>
+                <button type="button" data-sub="logs" aria-pressed="false">内核日志</button>
+              </div>
+              <p class="muted sm m0 ell" id="connSummary">正在读取局域网设备实时连接…</p>
+            </div>
+          </div>
+          <div class="head-actions" id="connsHeadActions">
+            <button type="button" class="btn ghost" id="btnConnPause">暂停刷新</button>
+            <button type="button" class="btn" id="btnConnRefresh">刷新</button>
+            <button type="button" class="btn danger" id="btnCloseAll">断开全部</button>
+          </div>
+          <div class="head-actions" id="logsHeadActions" style="display:none">
+            <button type="button" class="btn ghost" id="btnLogPause">暂停滚动</button>
+            <button type="button" class="btn" id="btnLogCopy">复制日志</button>
+            <button type="button" class="btn ghost" id="btnLogClear">清空</button>
+          </div>
+        </div>
+
+        <div id="connsView">
+          <div class="toolbar-row mb12">
+            <div class="tabs" id="connFilterTabs">
+              <button type="button" data-cf="all" aria-pressed="true">全部</button>
+              <button type="button" data-cf="proxy" aria-pressed="false">代理</button>
+              <button type="button" data-cf="direct" aria-pressed="false">直连</button>
+            </div>
+            <select id="connDeviceFilter" data-mini="1" style="width:136px">
+              <option value="all">全部设备</option>
+            </select>
+            <select id="connSortBy" data-mini="1" style="width:118px">
+              <option value="down">按流量排序</option>
+              <option value="time">按时间排序</option>
+            </select>
+            <input id="connSearch" class="grow" placeholder="搜索设备、IP、域名或规则">
+          </div>
+
+          <div class="table-scroll">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>来源设备</th>
+                  <th>目标域名 / IP</th>
+                  <th>命中规则</th>
+                  <th>实际走向</th>
+                  <th class="col-nowrap">流量（↓ / ↑）</th>
+                  <th class="col-nowrap">快捷操作</th>
+                </tr>
+              </thead>
+              <tbody id="connBody">
+                <tr><td colspan="6" class="empty">正在加载实时连接…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="logsView" style="display:none">
+          <div class="toolbar-row mb12">
+            <select id="logLevelSelect" data-mini="1" style="width:155px">
+              <option value="info">常规日志（Info+）</option>
+              <option value="warning">仅警告与错误</option>
+              <option value="error">仅错误（Error）</option>
+              <option value="debug">详尽调试（Debug）</option>
+            </select>
+            <input id="logSearch" class="grow" placeholder="筛选域名、IP、节点名、规则或报错关键字">
+            <span class="badge muted" id="logStreamBadge">待连接</span>
+          </div>
+          <div id="logBox" class="log-box">
+            <div class="empty">正在载入最近内核日志…</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 代理分组（一站式：分流诊断 + 分组新建/编辑/挑成员/切换/测延迟/测带宽） -->
+    <section id="tab-proxy" class="stack" style="display:none">
+      <div class="card compact-card">
+        <form id="diagForm" class="diag-row">
+          <span class="diag-label">分流诊断</span>
+          <input id="diagInput" placeholder="输入域名、网址或 IP 验证走向（如 play.google.com）" required>
+          <button type="submit" class="btn primary">测试分流</button>
+          <button type="button" class="btn" id="btnNewGroupTop">+ 新建分组</button>
+        </form>
+        <div id="diagBox" class="hint mt10" style="display:none"></div>
+      </div>
+
+      <div id="groupList" class="stack">
+        <div class="card"><div class="empty">正在加载代理分组与节点…</div></div>
+      </div>
+    </section>
+
+    <!-- 3. 代理节点（纯净资源池：订阅源管理 + 手动多协议节点 + 统一代理池） -->
+    <section id="tab-pool" class="stack" style="display:none">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="m0">统一代理池</h2>
+            <p class="muted sm" style="margin:4px 0 0">汇总订阅与手动节点，按来源或延迟筛选后批量编排进任意分组。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn" id="btnOpenSubList">订阅源<span class="count-pill" id="subCountPill">0</span></button>
+            <button type="button" class="btn" id="btnOpenManualList">手动节点<span class="count-pill" id="manualCountPill">0</span></button>
+            <button type="button" class="btn" id="btnRefreshAllSubs" title="拉取并万能解析所有启用中的订阅源">更新订阅</button>
+            <button type="button" class="btn" id="btnPoolDelayAll">全池测速</button>
+            <button type="button" class="btn ghost" id="btnReloadPool">刷新</button>
+          </div>
+        </div>
+
+        <div class="toolbar-row mb12">
+          <select id="poolSourceFilter" data-mini="1" style="width:155px">
+            <option value="all">全部来源</option>
+          </select>
+          <select id="poolProtoFilter" data-mini="1" style="width:110px">
+            <option value="all">全部协议</option>
+          </select>
+          <select id="poolSortBy" data-mini="1" style="width:112px">
+            <option value="name">按名称</option>
+            <option value="delay">按延迟</option>
+          </select>
+          <input id="poolSearch" class="grow" placeholder="搜索节点名、标签或地址">
+        </div>
+
+        <div class="inset batch-bar mb12">
+          <label class="row" style="gap:8px;margin:0;cursor:pointer;flex-shrink:0">
+            <input type="checkbox" class="toggle" id="poolCheckAll">
+            <span class="sm muted col-nowrap" id="poolSelectedCount">已选 0 条</span>
+          </label>
+          <div class="batch-bar-right">
+            <select id="poolBatchGroup" data-mini="1" style="width:136px"></select>
+            <input id="poolBatchNewGroup" placeholder="或新分组名">
+            <button type="button" class="btn primary" id="btnPoolBatchAdd">加入分组</button>
+            <button type="button" class="btn" id="btnPoolBatchRemove">移出分组</button>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th style="width:32px"></th>
+                <th>节点名称 / 地址</th>
+                <th class="col-nowrap">协议 / 标签</th>
+                <th class="col-nowrap">延迟</th>
+                <th>已加入分组（点 × 移出）</th>
+                <th class="col-nowrap">操作</th>
+              </tr>
+            </thead>
+            <tbody id="poolTableBody">
+              <tr><td colspan="6" class="empty">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 分流规则（优先级链路 + 兜底策略置顶 + 自定义规则 + 场景分流 + 远程 MRS 规则库） -->
+    <section id="tab-rules" class="stack" style="display:none">
+
+      <!-- 规则生效优先级总览 + 兜底策略 + 一键清 Fake-IP -->
+      <div class="card">
+        <div class="priority-bar mb12">
+          <span class="prio-step locked">内网私网直连</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step">设备直连/全代理</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step active">① 自定义规则</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step">② 场景分流</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step">③ 远程规则库</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step">设备海外代理</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step fallback">④ 兜底策略</span>
+        </div>
+        <div class="setting-row" style="padding:0">
+          <div class="setting-row-text">
+            <div class="row" style="gap:8px;margin-bottom:4px">
+              <h2 class="m0">兜底策略</h2>
+              <span class="badge muted">最低优先级</span>
+            </div>
+            <p class="muted sm m0">未命中上方任何规则与规则库时的最终去向。选「直连」保留原厂 FFE 硬件加速；选代理分组则未匹配外网默认走隧道。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn ghost" id="btnFlushFakeIP" title="立即清空内核 Fake-IP 映射缓存，让新规则和模式切换秒级生效">清 Fake-IP</button>
+            <div style="width:168px;flex-shrink:0"><select id="rpDefaultTarget" style="width:100%"></select></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 按设备分流策略（真正打通 SNI 防污染重写与 QUIC 回退/豁免） -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <div class="row" style="gap:8px">
+              <h2 class="m0">按设备分流</h2>
+              <span class="badge blue" id="devPolicyCount">0 台</span>
+            </div>
+            <p class="muted sm" style="margin:4px 0 0">为单台局域网设备设置「整机直连豁免」「海外代理·国内直连」或「整机全代理」；代理设备自动启用 SNI 防污染重写与 QUIC 回退。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn primary" id="btnOpenDevPolicyModal">+ 添加设备策略</button>
+          </div>
+        </div>
+        <div id="devPolicyHint" class="hint amber mb12" style="display:none"></div>
+        <div class="table-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th class="col-nowrap" style="width:54px">启用</th>
+                <th>设备名称 / IP</th>
+                <th class="col-nowrap">分流模式</th>
+                <th class="col-nowrap">走向分组</th>
+                <th class="col-nowrap">操作</th>
+              </tr>
+            </thead>
+            <tbody id="devPoliciesBody">
+              <tr><td colspan="5" class="empty">暂未配置单设备策略（全部设备默认按下方规则分流）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 自定义规则 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <div class="row" style="gap:8px">
+              <h2 class="m0">① 自定义规则</h2>
+              <span class="badge blue" id="customRuleCount">0 条</span>
+            </div>
+            <p class="muted sm" style="margin:4px 0 0">越靠上优先级越高，支持拖动行或点 ⤒ 一键置顶，支持直接粘贴标准 Clash 规则批量导入。</p>
+          </div>
+          <div class="head-actions">
+            <input id="ruleSearch" placeholder="筛选规则或备注" style="width:160px;height:34px;padding:5px 10px;font-size:12.5px">
+            <button type="button" class="btn primary" id="btnOpenRuleModal">+ 添加规则</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th class="col-nowrap" style="width:76px">排序 / 启用</th>
+                <th class="col-nowrap">匹配方式</th>
+                <th>规则内容</th>
+                <th class="col-nowrap">走向分组</th>
+                <th class="col-nowrap">优先级</th>
+                <th class="col-nowrap">操作</th>
+              </tr>
+            </thead>
+            <tbody id="rulesTableBody">
+              <tr><td colspan="6" class="empty">暂无自定义规则</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 场景分流 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <h2 class="m0">② 场景分流</h2>
+            <p class="muted sm" style="margin:4px 0 0">按用途将应用域名打包指派到专用代理分组（如 Play 商店低延迟、大文件下载走高速分组）。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn" id="btnAddCustomScene">+ 新建场景</button>
+            <button type="button" class="btn primary" id="btnSceneSetup" title="自动创建「PLAY-低延迟」与「下载加速」分组并开启对应场景">一键启用 Play 分离</button>
+          </div>
+        </div>
+        <div id="sceneConflictHint" class="hint amber mb12" style="display:none"></div>
+        <div id="sceneRulesGrid" class="sub-grid-2">
+          <div class="empty">加载场景分流中…</div>
+        </div>
+      </div>
+
+      <!-- 远程规则库 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:8px">
+          <div>
+            <h2 class="m0">③ 远程规则库（MRS）</h2>
+            <p class="muted sm" style="margin:4px 0 0">社区每日自动更新的基础规则集，缓存仅存 tmpfs 内存盘，零闪存磨损。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn" id="btnAddCustomRP">+ 自定义规则集</button>
+            <button type="button" class="btn" id="btnRefreshRP">更新规则库</button>
+          </div>
+        </div>
+        <div class="row wrap mb12" style="gap:8px">
+          <button type="button" class="btn" id="btnPresetClassic">模板：GFW + AI + 国内直连</button>
+          <button type="button" class="btn" id="btnPresetBroad">模板：海外全分流 + AI + 国内直连</button>
+        </div>
+        <div id="rpGrid" class="rp-grid">
+          <div class="empty">加载中…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. 代理设置（网络接管诊断 + 参数设置 + 内核版本热升级 + 备份导入） -->
+    <section id="tab-corecfg" class="stack" style="display:none">
+
+      <!-- 运行与接管状态 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <h2 class="m0">运行与网络接管状态</h2>
+            <p class="muted sm" style="margin:4px 0 0">端口监听安全边界、宿主加密 DNS 复用状态与闪存余量。</p>
+          </div>
+          <span id="coreSaveBadge" class="badge muted">自动保存</span>
+        </div>
+        <div class="metrics-4">
+          <div class="metric">
+            <small>接管端口（仅回环安全）</small>
+            <strong id="sysPorts">-</strong>
+            <div class="metric-sub" id="sysPortsSub">-</div>
+          </div>
+          <div class="metric">
+            <small>宿主加密上游 DNS</small>
+            <strong id="sysUpstream">-</strong>
+            <div class="metric-sub" id="sysUpstreamSub">-</div>
+          </div>
+          <div class="metric">
+            <small>/Plugin 闪存可用</small>
+            <strong id="sysFlash">-</strong>
+            <div class="metric-sub" id="sysFlashSub">安全底线 2.5 MiB</div>
+          </div>
+          <div class="metric">
+            <small>tmpfs / 宿主通知</small>
+            <strong id="sysTmpNotify">-</strong>
+            <div class="metric-sub" id="sysTmpSub">-</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 协议识别与测速参数 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <h3 class="m0">分流识别与测速参数</h3>
+            <p class="muted sm" style="margin:4px 0 0">开关改动后自动保存并热生效，无需重启插件。</p>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="inset setting-row">
+            <div class="setting-row-text">
+              <div style="font-weight:600;margin-bottom:3px">TLS 域名嗅探（Sniffer）</div>
+              <p class="muted sm m0">从 HTTPS/HTTP 握手中提取真实域名，即使客户端自定义外部 DNS 也能准确命中分流规则。</p>
+            </div>
+            <input type="checkbox" class="toggle core-auto-save" id="swSniffer">
+          </div>
+
+          <div class="inset setting-row">
+            <div class="setting-row-text">
+              <div style="font-weight:600;margin-bottom:3px">强制 TCP 回退（拦截外网 UDP 443 / QUIC）</div>
+              <p class="muted sm m0">拒绝局域网发往外网的 QUIC（UDP 443），强制浏览器与 App 回退 TCP 进透明代理；总开关关闭时自动解除。</p>
+            </div>
+            <input type="checkbox" class="toggle core-auto-save" id="swQuic">
+          </div>
+
+          <div class="inset" style="padding:13px 16px">
+            <div style="font-weight:600;margin-bottom:6px">默认延迟测速地址（Delay Test URL）</div>
+            <div class="inline-input-row">
+              <input id="inpDelayTestUrl" class="mono" placeholder="https://www.gstatic.com/generate_204">
+              <button type="button" class="btn primary" id="btnSaveDelayUrl">保存地址</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 通知告警设置（复用宿主通知中心） -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <div class="row" style="gap:8px">
+              <h3 class="m0">通知告警设置</h3>
+              <span id="notifyStatusBadge" class="badge muted">检测中…</span>
+            </div>
+            <p class="muted sm" style="margin:4px 0 0">直接复用 ZTEPlus 面板已配置的 Bark / Telegram / PushPlus / Server酱 / Webhook 渠道，仅在真实状态跃迁时触发防刷屏。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn" id="btnTestNotify">发送测试通知</button>
+          </div>
+        </div>
+        <div class="notify-grid">
+          <div class="notify-item">
+            <div class="notify-item-text">
+              <div style="font-weight:600;font-size:13px">主出口节点离线 / 恢复告警</div>
+              <div class="mini-muted">当前主节点连续 3 次探测超时推送告警，恢复后通知。</div>
+            </div>
+            <input type="checkbox" class="toggle notify-auto-save" id="swNotifyNode">
+          </div>
+          <div class="notify-item">
+            <div class="notify-item-text">
+              <div style="font-weight:600;font-size:13px">内核异常退出重启告警</div>
+              <div class="mini-muted">mihomo 进程异常崩溃并由伴侣自动拉起时通知。</div>
+            </div>
+            <input type="checkbox" class="toggle notify-auto-save" id="swNotifyCrash">
+          </div>
+          <div class="notify-item">
+            <div class="notify-item-text">
+              <div style="font-weight:600;font-size:13px">订阅源全部拉取失败告警</div>
+              <div class="mini-muted">自动或手动更新订阅全失败时提醒（仍保留缓存节点）。</div>
+            </div>
+            <input type="checkbox" class="toggle notify-auto-save" id="swNotifySub">
+          </div>
+          <div class="notify-item">
+            <div class="notify-item-text">
+              <div style="font-weight:600;font-size:13px">内核热升级 / 自动回滚通知</div>
+              <div class="mini-muted">在线升级或本地上传热替换成功/回滚后推送结果。</div>
+            </div>
+            <input type="checkbox" class="toggle notify-auto-save" id="swNotifyUpg">
+          </div>
+        </div>
+      </div>
+
+      <!-- mihomo 内核版本与在线升级 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <h3 class="m0">mihomo 内核版本与热升级</h3>
+            <p class="muted sm" style="margin:4px 0 0">支持在线检查下载或直接上传本地 <code>mihomo-linux-arm64-*.gz</code> 秒级热替换（异常自动回滚）；整机重启后恢复插件内置版。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn" id="btnUploadCore">上传本地内核</button>
+            <input type="file" id="inpCoreFile" accept=".gz,application/gzip,application/octet-stream" style="display:none">
+            <button type="button" class="btn" id="btnCheckCoreVer">检查更新</button>
+            <button type="button" class="btn primary" id="btnUpgradeCore" style="display:none">在线热升级</button>
+          </div>
+        </div>
+        <div class="metrics-4">
+          <div class="metric"><small>当前运行内核</small><strong id="coreCurVer">读取中…</strong></div>
+          <div class="metric"><small>插件内置版本</small><strong id="coreBundledVer">-</strong></div>
+          <div class="metric"><small>GitHub 最新版</small><strong id="coreLatestVer">尚未检查</strong></div>
+          <div class="metric"><small>状态</small><strong id="coreUpgStage">就绪</strong></div>
+        </div>
+        <div class="inset mt12" style="padding:11px 14px">
+          <div style="font-weight:600;font-size:13px;margin-bottom:6px">自定义 GitHub 下载加速镜像前缀（可选）</div>
+          <div class="inline-input-row">
+            <input id="inpCoreMirror" class="mono" placeholder="留空默认优选 https://gh-proxy.com/（示例：https://your-mirror.example.com/）">
+            <button type="button" class="btn" id="btnSaveCoreMirror">保存镜像</button>
+          </div>
+        </div>
+        <div class="inset mt12" style="padding:10px 14px">
+          <div class="row between" style="gap:10px">
+            <span class="muted sm truncate" id="coreUpgMsg">点击「检查更新」查询 MetaCubeX/mihomo 最新稳定版，或直接点「上传本地内核」。</span>
+            <span class="badge muted" id="coreUpgPct" style="display:none">0%</span>
+          </div>
+          <div class="ver-bar-track"><div id="coreUpgBar" class="ver-bar-fill" style="width:0%"></div></div>
+        </div>
+      </div>
+
+      <!-- 配置备份与导出 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <h3 class="m0">配置备份、迁移与排错</h3>
+            <p class="muted sm" style="margin:4px 0 0">完整备份或导入分组、订阅源、手动节点与规则，或导出当前内核 config.yaml。</p>
+          </div>
+        </div>
+        <div class="row wrap" style="gap:8px">
+          <a class="btn primary" id="btnExportSettings" href="/api/v1/rpkg-ui/mihomo/api/settings/export" download="mihomo-settings-backup.json">导出备份 (JSON)</a>
+          <button type="button" class="btn" id="btnImportSettings">导入备份 (JSON)</button>
+          <input type="file" id="inpImportFile" accept=".json,application/json" style="display:none">
+          <a class="btn ghost" id="btnExportYaml" href="/api/v1/rpkg-ui/mihomo/api/config/export" target="_blank" rel="noopener">导出 config.yaml</a>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== 隐藏弹窗模板容器（打开时挂入外层浏览器原生 <dialog> 全屏显示） ==================== -->
+
+  <!-- 1. 订阅源列表弹窗 -->
+  <div id="src-subListModal" style="display:none">
+    <div>
+      <div class="row wrap between mb12" style="gap:10px">
+      <span class="mini-muted">支持 mihomo 全协议订阅源（Clash / Clash.Meta YAML 原生保留全部协议字段，Base64 与分享链接列表同样支持 VLESS、VMess、SS、SSR、Trojan、Hy1/Hy2、TUIC、AnyTLS、Mieru、Snell、SSH、WireGuard 等）。</span>
+        <button type="button" class="btn primary" id="btnAddSubFromList">+ 添加订阅源</button>
+      </div>
+      <div id="subCardsGrid" class="sub-grid-2" style="margin-bottom:6px">
+        <div class="empty">加载订阅源中…</div>
+      </div>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. 添加/编辑单个订阅源弹窗 -->
+  <div id="src-subModal" style="display:none">
+    <div>
+      <input type="hidden" id="subModalEditIdx" value="-1">
+      <div class="grid-2-form">
+        <label class="fld">订阅备注名
+          <input id="subModalName" placeholder="例如：主机场 / 香港专线">
+        </label>
+        <label class="fld">关联标签（显示在代理池线路上）
+          <input id="subModalTag" placeholder="例如：主机场、香港BGP">
+        </label>
+      </div>
+      <label class="fld">订阅链接（支持 Clash YAML / Base64 通用订阅 / 全协议分享链接列表）
+        <input id="subModalUrl" class="mono" placeholder="https://...">
+      </label>
+      <label class="fld">自动更新间隔（小时）
+        <input id="subModalInterval" type="number" min="1" max="720" value="24">
+      </label>
+      <p class="hint blue">保存后立即在后台拉取解析并自动注入代理池与关联了此订阅的策略组。</p>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmSubModal">保存订阅</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. 手动节点列表弹窗 -->
+  <div id="src-manualListModal" style="display:none">
+    <div>
+      <div class="row wrap between mb12" style="gap:10px">
+        <span class="mini-muted">支持 mihomo 全部出站协议分享链接：VLESS、VMess、Shadowsocks (SS)、SSR、Trojan、Hysteria / Hy2、TUIC、AnyTLS、Mieru、Snell、WireGuard (含 WG/AWG)、SSH、ShadowQUIC、TrustTunnel、SOCKS5、HTTP/HTTPS。编辑改名无损保留全部传输参数。</span>
+        <button type="button" class="btn primary" id="btnAddManualFromList">+ 添加手动节点</button>
+      </div>
+      <div class="m-table-wrap">
+        <table class="m-table">
+          <thead>
+            <tr>
+              <th>节点名称</th>
+              <th>协议</th>
+              <th>服务器地址</th>
+              <th>已加入分组</th>
+              <th>延迟</th>
+              <th style="width:120px">操作</th>
+            </tr>
+          </thead>
+          <tbody id="manualNodesBody">
+            <tr><td colspan="6" class="empty">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. 添加/编辑手动节点弹窗 -->
+  <div id="src-manualModal" style="display:none">
+    <div>
+      <input type="hidden" id="manualModalOldName" value="">
+      <label class="fld">
+        <div class="fld-head">
+          <span>节点分享链接</span>
+          <small id="manualBatchHint">（可一次粘贴多行不同协议链接）</small>
+        </div>
+        <textarea id="manualModalLinks" class="mono" rows="9" data-min-h="205" data-max-h="380" placeholder="可直接粘贴一行或多行全协议分享链接（支持 Base64 混合文本），示例：&#10;vless://uuid@host:443?encryption=none&amp;security=reality&amp;type=tcp#VLESS节点&#10;vmess://base64编码的VMess链接&#10;ss://base64(method:pass)@host:8388#Shadowsocks&#10;ssr://base64(server:port:protocol:cipher:obfs:pass)#SSR节点&#10;trojan://密码@host:443?sni=example.com#Trojan节点&#10;hysteria2://密码@host:443?sni=example.com#Hy2节点&#10;tuic://uuid:密码@host:443#TUIC节点&#10;anytls://密码@host:443?sni=example.com#AnyTLS节点"></textarea>
+      </label>
+      <div class="grid-2-form">
+        <label class="fld" id="manualRenameWrap" style="display:none">节点备注名称（无损修改参数）
+          <input id="manualModalNewName" placeholder="输入新的节点名称">
+        </label>
+        <label class="fld">或顺便新建分组（可选）
+          <input id="manualModalNewGroup" placeholder="留空则不新建">
+        </label>
+      </div>
+      <div class="fld">
+        <span>同时加入哪些代理分组（可多选，不覆盖分组已关联的订阅源）</span>
+        <div id="manualModalGroups" class="mh-check-chips"></div>
+      </div>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmManualModal">保存节点</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. 新建/编辑代理分组弹窗 -->
+  <div id="src-groupModal" style="display:none">
+    <div>
+      <input type="hidden" id="groupModalOldName" value="">
+      <div class="grid-2-form">
+        <label class="fld">分组名称
+          <input id="groupModalName" placeholder="例如：下载加速、流媒体专线">
+        </label>
+        <label class="fld">分组类型
+          <select id="groupModalType">
+            <option value="select">手动选择（固定出口节点）</option>
+            <option value="url-test">自动低延迟（定时选最快）</option>
+            <option value="fallback">故障转移（异常自动顺延）</option>
+            <option value="load-balance">负载均衡（多节点分流）</option>
+          </select>
+        </label>
+      </div>
+      <div class="fld" style="position:relative">
+        <span>关联订阅源（与手动挑选成员互不冲突，可同时生效）</span>
+        <div id="groupModalSubs" class="msel-wrap"></div>
+      </div>
+      <div class="grid-2-form">
+        <label class="fld">节点名称正则筛选（可选 · 仅保留匹配）
+          <input id="groupModalFilter" class="mono" placeholder="例如：香港|HK|狮城|SG">
+        </label>
+        <label class="fld">正则排除关键字（可选 · 剔除匹配）
+          <input id="groupModalExclude" class="mono" placeholder="例如：官网|剩余流量|倍率">
+        </label>
+      </div>
+      <div id="groupAutoFields" class="grid-2-form">
+        <label class="fld">测速地址（自动类分组）
+          <input id="groupModalUrl" class="mono" placeholder="https://www.gstatic.com/generate_204">
+        </label>
+        <label class="fld">测速间隔（秒）
+          <input id="groupModalInterval" type="number" min="30" max="86400" value="180">
+        </label>
+      </div>
+      <p class="hint">显式成员线路可点击分组卡片上的「挑成员」直接勾选，或在「代理节点」页批量加入。</p>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmGroupModal">保存分组</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. 挑选分组成员弹窗 -->
+  <div id="src-groupPickModal" style="display:none">
+    <div>
+      <input type="hidden" id="groupPickName" value="">
+      <div class="row wrap mb12" style="gap:8px">
+        <input id="groupPickSearch" class="grow" placeholder="搜索节点名、协议、服务器或订阅标签">
+        <button type="button" class="btn" id="btnGroupPickAll">全选筛选结果</button>
+        <button type="button" class="btn ghost" id="btnGroupPickNone">清空勾选</button>
+      </div>
+      <div id="groupPickList" class="pick-list"></div>
+      <div class="actions between mt12">
+        <span class="muted sm" id="groupPickCount" style="margin-right:auto">已选 0 条</span>
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmGroupPick">保存成员</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. 添加/编辑自定义规则弹窗（支持域名/IP/局域网设备） -->
+  <div id="src-ruleModal" style="display:none">
+    <div>
+      <input type="hidden" id="ruleModalIdx" value="-1">
+      <div class="grid-2-form">
+        <label class="fld">匹配方式
+          <select id="ruleModalType">
+            <option value="suffix">域名后缀（含子域名，推荐）</option>
+            <option value="domain">精确域名（仅该域名）</option>
+            <option value="keyword">域名关键词</option>
+            <option value="wildcard">通配符（支持 * 和 ?）</option>
+            <option value="ipc">目标 IP / CIDR 网段</option>
+            <option value="src-ipc">来源局域网设备</option>
+          </select>
+        </label>
+        <label class="fld">命中后走向
+          <select id="ruleModalTarget"></select>
+        </label>
+      </div>
+      <label class="fld" id="ruleDeviceWrap" style="display:none">选择局域网设备（或下方手动填写 IP）
+        <select id="ruleModalDevice"></select>
+      </label>
+      <label class="fld" id="ruleSingleWrap" style="display:none">规则内容
+        <input id="ruleModalValue" class="mono" placeholder="例如 googlevideo.com 或 10.10.0.17/32">
+      </label>
+      <label class="fld" id="ruleBatchWrap">规则内容（一行一条，支持纯域名或标准 Clash 规则语法，自动置顶）
+        <textarea id="ruleModalBatch" class="mono" rows="4" placeholder="example.com&#10;DOMAIN-SUFFIX,openai.com,PROXY&#10;DOMAIN-KEYWORD,google,PROXY&#10;IP-CIDR,8.8.8.8/32,PROXY,no-resolve"></textarea>
+      </label>
+      <label class="fld">备注说明（可选）
+        <input id="ruleModalLabel" placeholder="例如：手机下载加速、电视走流媒体组">
+      </label>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmRuleModal">保存规则</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8. 实时连接快捷加规则弹窗 -->
+  <div id="src-quickRuleModal" style="display:none">
+    <div>
+      <input type="hidden" id="qrTargetDomain" value="">
+      <input type="hidden" id="qrConnId" value="">
+      <label class="fld">匹配目标
+        <input id="qrDomainView" class="mono">
+      </label>
+      <div class="grid-2-form">
+        <label class="fld">匹配方式
+          <select id="qrType"></select>
+        </label>
+        <label class="fld">命中后走向
+          <select id="qrTarget"></select>
+        </label>
+      </div>
+      <label class="row" style="gap:8px;margin:4px 0 8px;cursor:pointer">
+        <input type="checkbox" id="qrCloseConn" checked style="width:15px;height:15px">
+        <span class="sm">添加后立即断开该目标当前连接（让新规则立刻生效）</span>
+      </label>
+      <p class="hint blue">将以原子置顶方式加入「分流规则 → 自定义规则」，不会影响任何已有规则。</p>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmQuickRule">确认加入规则</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 9. 编辑/新建场景分流弹窗 -->
+  <div id="src-sceneModal" style="display:none">
+    <div>
+      <input type="hidden" id="sceneModalIdx" value="-1">
+      <div class="grid-2-form">
+        <label class="fld">场景名称
+          <input id="sceneModalName" placeholder="例如：游戏加速、流媒体专线">
+        </label>
+        <label class="fld">绑定代理分组
+          <select id="sceneModalTarget"></select>
+        </label>
+      </div>
+      <label class="fld">场景说明（可选）
+        <input id="sceneModalDesc" placeholder="一句话说明这个场景覆盖哪些应用或网站">
+      </label>
+      <label class="fld">包含域名后缀（每行一个，自动匹配其全部子域名）
+        <textarea id="sceneModalDomains" class="mono" rows="5" placeholder="play.google.com&#10;googlevideo.com"></textarea>
+      </label>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmSceneModal">保存场景</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 10. 添加自定义远程规则集弹窗 -->
+  <div id="src-rpModal" style="display:none">
+    <div>
+      <label class="fld">规则集名称
+        <input id="rpModalName" placeholder="例如：Steam 域名直连">
+      </label>
+      <label class="fld">MRS 规则集链接（.mrs）
+        <input id="rpModalUrl" class="mono" placeholder="https://raw.githubusercontent.com/.../steam.mrs">
+      </label>
+      <div class="grid-2-form">
+        <label class="fld">规则类型
+          <select id="rpModalBehavior">
+            <option value="domain">域名规则集 (domain)</option>
+            <option value="ipcidr">IP 网段规则集 (ipcidr)</option>
+          </select>
+        </label>
+        <label class="fld">命中后走向
+          <select id="rpModalTarget"></select>
+        </label>
+      </div>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmRpModal">添加规则集</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 11. 添加/编辑按设备分流策略弹窗 -->
+  <div id="src-devPolicyModal" style="display:none">
+    <div>
+      <input type="hidden" id="dpModalIdx" value="-1">
+      <label class="fld">从局域网设备列表选择
+        <select id="dpModalDevice"></select>
+      </label>
+      <div class="grid-2-form">
+        <label class="fld">设备局域网 IP
+          <input id="dpModalIp" class="mono" placeholder="例如 10.10.0.17">
+        </label>
+        <label class="fld">设备备注名称
+          <input id="dpModalName" placeholder="例如：客厅电视 / 主力手机">
+        </label>
+      </div>
+      <div class="flex-2-form">
+        <label class="fld">分流模式
+          <select id="dpModalMode">
+            <option value="oversea">海外代理 · 国内直连（推荐 · SNI防污染）</option>
+            <option value="global">整机全代理（仅内网直连）</option>
+            <option value="direct">整机直连豁免（原厂 FFE）</option>
+          </select>
+        </label>
+        <label class="fld" id="dpModalTargetWrap">指定代理分组
+          <select id="dpModalTarget"></select>
+        </label>
+      </div>
+      <p class="hint blue" id="dpModalExplain">「海外代理 · 国内直连」会自动接管该设备的 HTTPS 流量并开启 SNI 域名防污染重写，优先按「中国大陆域名直连」放行国内网站，其余全部走指定代理分组。</p>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmDevPolicy">保存设备策略</button>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

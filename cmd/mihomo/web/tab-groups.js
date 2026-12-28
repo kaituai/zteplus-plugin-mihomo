@@ -1,0 +1,524 @@
+/* Tab 2: Proxy Groups (All-in-One: Diagnose + Switch + Delay + Group Bandwidth + CRUD + Member Picker) */
+(function () {
+  'use strict';
+  var MH = window.MH;
+  var $ = MH.$;
+  var d = MH.d;
+  var esc = MH.esc;
+  var state = MH.state;
+
+  var bwPollTimer = null;
+  var exitPollTimer = null;
+  var pickChecked = {};
+
+  function runAllDelaysSilent() {
+    var targets = state.groupsInfo.filter(function (g) { return g.name !== 'PROXY'; }).map(function (g) { return g.name; });
+    targets.push('PROXY');
+    var jobs = targets.map(function (gn) {
+      return MH.api('api/group/delay', { group: gn }).then(function (r) {
+        Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
+      }).catch(function () {});
+    });
+    Promise.all(jobs).then(function () {
+      if (state.currentTab === 'proxy') renderGroups();
+    });
+  }
+
+  function pollBenchmark() {
+    if (bwPollTimer) clearTimeout(bwPollTimer);
+    MH.api('api/benchmark').then(function (r) {
+      var det = r.details || {};
+      Object.keys(det).forEach(function (k) { state.speedCache[k] = det[k]; });
+      if (state.currentTab === 'proxy') renderGroups();
+      if (r.running) {
+        bwPollTimer = setTimeout(pollBenchmark, 2000);
+      } else {
+        MH.toast(r.message || '带宽测速完成', 'ok');
+      }
+      MH.sync();
+    }).catch(function () {
+      bwPollTimer = setTimeout(pollBenchmark, 3000);
+    });
+  }
+
+  function pollExitProbe() {
+    if (exitPollTimer) clearTimeout(exitPollTimer);
+    MH.api('api/exit-info').then(function (r) {
+      var res = r.results || {};
+      Object.keys(res).forEach(function (k) { state.exitCache[k] = res[k]; });
+      if (state.currentTab === 'proxy') renderGroups();
+      if (r.running) {
+        exitPollTimer = setTimeout(pollExitProbe, 1800);
+      } else if (r.message) {
+        MH.toast(r.message, 'ok');
+      }
+      MH.sync();
+    }).catch(function () {
+      exitPollTimer = setTimeout(pollExitProbe, 3000);
+    });
+  }
+
+  function selectInGroup(g, n) {
+    MH.api('api/group/select', { group: g, target: n }).then(function () {
+      loadGroups(false);
+      if (MH.refreshOverview) MH.refreshOverview();
+      MH.toast('已切换 ' + g + ' → ' + n, 'ok');
+    }).catch(function (e) { MH.toast('切换失败：' + e.message, 'err'); });
+  }
+
+  function renderGroups() {
+    var html = '';
+    var ordered = [];
+    state.groupsInfo.forEach(function (g) { if (g.name === 'PROXY') ordered.push(g); });
+    state.groupsInfo.forEach(function (g) { if (g.name !== 'PROXY' && g.name !== 'AUTO-DELAY') ordered.push(g); });
+    state.groupsInfo.forEach(function (g) { if (g.name === 'AUTO-DELAY') ordered.push(g); });
+
+    ordered.forEach(function (g) {
+      var p = state.proxiesMap[g.name] || {};
+      var all = (p.all && p.all.length) ? p.all : (g.proxies || []);
+      var now = p.now || (g.proxies && g.proxies[0]) || '';
+      var isBuiltin = (g.name === 'PROXY' || g.name === 'AUTO-DELAY');
+      var isSelect = (g.type === 'select');
+
+      var metaBits = ['当前：<b>' + esc(now || '-') + '</b>', '共 ' + all.length + ' 项'];
+      if (g.use && g.use.length) metaBits.push('订阅：' + (g.use.indexOf('all-providers') >= 0 ? '全部启用订阅' : g.use.length + ' 个'));
+      if (g.filter) metaBits.push('筛选：<code>' + esc(g.filter) + '</code>');
+      if (g.exclude_filter) metaBits.push('排除：<code>' + esc(g.exclude_filter) + '</code>');
+
+      html += '<div class="card">';
+      html += '<div class="card-head" style="margin-bottom:10px">';
+      html += '<div style="min-width:0">';
+      html += '<div class="row" style="gap:6px;min-width:0"><h3 class="m0 ell">' + esc(g.name) + '</h3>' +
+        '<span class="badge blue">' + esc(MH.groupTypeLabel(g.type)) + '</span>' +
+        (isBuiltin ? '<span class="badge muted">内置</span>' : '') + '</div>';
+      html += '<div class="group-meta-line">' + metaBits.join('<span>·</span>') + '</div>';
+      html += '</div>';
+
+      html += '<div class="head-actions">';
+      html += '<button type="button" class="btn mini-btn test-g-btn" data-group="' + esc(g.name) + '">测延迟</button>';
+      html += '<button type="button" class="btn mini-btn bw-g-btn" data-group="' + esc(g.name) + '" title="独立测速通道实测本组节点下载带宽，不影响当前选中出口">测带宽</button>';
+      html += '<button type="button" class="btn mini-btn exit-g-btn" data-group="' + esc(g.name) + '" title="探测本组节点真实落地出口 IP 与国家/运营商归属">查落地</button>';
+      html += '<button type="button" class="btn mini-btn g-pick-btn" data-group="' + esc(g.name) + '">挑成员</button>';
+      html += '<button type="button" class="btn ghost mini-btn g-edit-btn" data-group="' + esc(g.name) + '">编辑</button>';
+      if (!isBuiltin) {
+        html += '<button type="button" class="btn ghost mini-btn g-del-btn" data-group="' + esc(g.name) + '">删除</button>';
+      }
+      html += '</div></div>';
+
+      html += '<div class="node-grid">';
+      all.forEach(function (m) {
+        var item = state.proxiesMap[m] || {};
+        var hist = (item.history && item.history.length) ? item.history[item.history.length - 1].delay : undefined;
+        var isSel = (m === now);
+        var tLabel = !MH.isConcreteNode(item) ? '策略组' : String(item.type || '').toUpperCase();
+        var spd = state.speedCache[m] ? '<div class="n-speed" title="实测下载速率：' + esc(state.speedCache[m]) + '">' + esc(state.speedCache[m]) + '</div>' : '';
+        var ex = state.exitCache[m];
+        var exHtml = '';
+        if (ex) {
+          var exLabel = ex.error ? ('落地：' + ex.error) : ((ex.summary || ex.ip) + (ex.ip ? (' · ' + ex.ip) : ''));
+          exHtml = '<div class="n-exit' + (ex.error ? ' err' : '') + '" title="' + esc(MH.exitTitleText(ex)) + '">' + esc(exLabel) + '</div>';
+        }
+        var tileTitle = !isSelect ? '自动优选类分组，由内核按策略自动挑选' : (ex ? MH.exitTitleText(ex) : '');
+        html += '<button type="button" class="node-tile' + (isSel ? ' selected' : '') + (!isSelect ? ' readonly-tile' : '') + '" data-g="' + esc(g.name) + '" data-n="' + esc(m) + '" data-sel="' + (isSelect ? '1' : '0') + '"' + (tileTitle ? ' title="' + esc(tileTitle) + '"' : '') + '>' +
+          '<div class="n-name">' + esc(m) + '</div>' +
+          '<div class="n-meta"><span class="n-type">' + esc(tLabel) + '</span>' + MH.delayTagHtml(m, hist) + '</div>' + spd + exHtml +
+          '</button>';
+      });
+      html += '</div></div>';
+    });
+
+    $('groupList').innerHTML = html || '<div class="card"><div class="empty">暂无策略组，点击上方「+ 新建分组」创建</div></div>';
+
+    var gl = $('groupList');
+    Array.prototype.forEach.call(gl.querySelectorAll('.node-tile'), function (btn) {
+      btn.onclick = function () {
+        if (btn.getAttribute('data-sel') !== '1') {
+          MH.toast('该分组为自动选优类型，内核会自动切换最快节点；如需手动固定请编辑改为「手动选择」', 'warn');
+          return;
+        }
+        selectInGroup(btn.getAttribute('data-g'), btn.getAttribute('data-n'));
+      };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.test-g-btn'), function (btn) {
+      btn.onclick = function () {
+        var gn = btn.getAttribute('data-group');
+        btn.disabled = true; btn.textContent = '测速中…';
+        MH.api('api/group/delay', { group: gn }).then(function (r) {
+          Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
+          MH.toast(gn + ' 延迟测速完成', 'ok');
+          loadGroups(false);
+        }).catch(function (e) { MH.toast('测速失败：' + e.message, 'err'); loadGroups(false); });
+      };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.bw-g-btn'), function (btn) {
+      btn.onclick = function () {
+        var gn = btn.getAttribute('data-group');
+        btn.disabled = true; btn.textContent = '测带宽中…';
+        MH.api('api/benchmark', { group: gn }).then(function (res) {
+          MH.toast((res && res.message) || ('已开始测试「' + gn + '」节点下载带宽'), 'ok');
+          pollBenchmark();
+        }).catch(function (e) { MH.toast('带宽测速启动失败：' + e.message, 'err'); loadGroups(false); });
+      };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.exit-g-btn'), function (btn) {
+      btn.onclick = function () {
+        var gn = btn.getAttribute('data-group');
+        btn.disabled = true; btn.textContent = '探测中…';
+        MH.api('api/exit-info/probe', { group: gn }).then(function (res) {
+          MH.toast((res && res.message) || ('已开始探测「' + gn + '」节点落地 IP'), 'ok');
+          pollExitProbe();
+        }).catch(function (e) { MH.toast('落地探测启动失败：' + e.message, 'err'); loadGroups(false); });
+      };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.g-pick-btn'), function (btn) {
+      btn.onclick = function () { openGroupPickModal(btn.getAttribute('data-group')); };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.g-edit-btn'), function (btn) {
+      btn.onclick = function () { openGroupModal(btn.getAttribute('data-group')); };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.g-del-btn'), function (btn) {
+      btn.onclick = function () {
+        var gn = btn.getAttribute('data-group');
+        MH.askConfirm({
+          title: '删除代理分组',
+          message: '确定删除代理分组「' + gn + '」？\n仅删除分组本身，节点与订阅源会完整保留在代理池中；引用该组的规则将安全回落为直连。',
+          okText: '删除分组',
+          danger: true,
+          onConfirm: function () {
+            MH.api('api/groups/delete', { name: gn }).then(function () {
+              MH.toast('已删除分组「' + gn + '」', 'ok');
+              MH.ensureGroupNames().then(function () {
+                loadGroups(false);
+                if (MH.refreshOverview) MH.refreshOverview();
+              });
+            }).catch(function (e) { MH.toast('删除失败：' + e.message, 'err'); });
+          }
+        });
+      };
+    });
+    MH.sync();
+  }
+
+  function loadGroups(autoTest) {
+    return Promise.all([MH.loadProxiesOnly(), MH.hydrateProbeCaches()]).then(function (res) {
+      var caches = res[1] || {};
+      renderGroups();
+      if (caches.bench && caches.bench.running) pollBenchmark();
+      if (caches.exit && caches.exit.running) pollExitProbe();
+      if (autoTest && !state.testedOnce && Object.keys(state.proxiesMap).length) {
+        state.testedOnce = true;
+        runAllDelaysSilent();
+      }
+    }).catch(function () {
+      $('groupList').innerHTML = '<div class="card"><div class="empty">正在等待 mihomo 内核就绪…</div></div>';
+      MH.sync();
+    });
+  }
+
+  // ---- Multi-select dropdown for group subscription providers ----
+  function renderMultiSelectSubs(curUse) {
+    var box = $('groupModalSubs');
+    if (!box) return;
+    var selected = {};
+    (curUse || []).forEach(function (u) { selected[u] = true; });
+    var allChecked = !!selected['all-providers'];
+
+    var h = '<button type="button" class="msel-trigger select-trigger" aria-expanded="false">' +
+      '<span class="msel-text"></span>' + MH.chevronSVG + '</button>' +
+      '<div class="msel-panel select-menu" style="display:none">';
+    h += '<label class="msel-opt msel-opt-all"><input type="checkbox" data-val="all-providers" ' + (allChecked ? 'checked' : '') + '><span>全部启用中的订阅源</span></label>';
+    if (state.subItems.length) {
+      state.subItems.forEach(function (s) {
+        h += '<label class="msel-opt"><input type="checkbox" class="msel-sub-cb" data-val="' + esc(s.id) + '" ' + (selected[s.id] ? 'checked' : '') + '><span>' + esc(s.name || s.id) + '</span></label>';
+      });
+    } else {
+      h += '<div class="msel-empty">暂无订阅源（可先到「代理节点 → 订阅源」添加）</div>';
+    }
+    h += '</div>';
+    box.innerHTML = h;
+
+    function updateTriggerText() {
+      var lbl = box.querySelector('.msel-text');
+      if (!lbl) return;
+      var allCb = box.querySelector('input[data-val="all-providers"]');
+      if (allCb && allCb.checked) {
+        lbl.textContent = '全部启用中的订阅源';
+        lbl.classList.remove('muted');
+        return;
+      }
+      var names = [];
+      Array.prototype.forEach.call(box.querySelectorAll('input.msel-sub-cb:checked'), function (cb) {
+        var sp = cb.nextElementSibling;
+        if (sp) names.push(sp.textContent);
+      });
+      if (names.length) {
+        lbl.textContent = names.length <= 2 ? names.join('、') : ('已选 ' + names.length + ' 个订阅源（' + names.slice(0, 2).join('、') + '…）');
+        lbl.classList.remove('muted');
+      } else {
+        lbl.textContent = '不关联订阅源（仅使用显式挑选的成员）';
+        lbl.classList.add('muted');
+      }
+    }
+
+    box.onchange = function (ev) {
+      var t = ev.target;
+      if (!t || t.tagName !== 'INPUT') return;
+      var allCb = box.querySelector('input[data-val="all-providers"]');
+      if (t.getAttribute('data-val') === 'all-providers') {
+        if (t.checked) {
+          Array.prototype.forEach.call(box.querySelectorAll('input.msel-sub-cb'), function (cb) { cb.checked = false; });
+        }
+      } else if (t.checked && allCb) {
+        allCb.checked = false;
+      }
+      updateTriggerText();
+    };
+    updateTriggerText();
+
+    var trig = box.querySelector('.msel-trigger');
+    var panel = box.querySelector('.msel-panel');
+    trig.onclick = function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var isOpen = panel.style.display !== 'none';
+      var hd = MH.getHostDoc();
+      Array.prototype.forEach.call(hd.querySelectorAll('.msel-panel'), function (p) { p.style.display = 'none'; });
+      Array.prototype.forEach.call(hd.querySelectorAll('.msel-trigger'), function (t) { t.setAttribute('aria-expanded', 'false'); });
+      if (!isOpen) {
+        panel.style.display = '';
+        trig.setAttribute('aria-expanded', 'true');
+      }
+    };
+    panel.onclick = function (ev) { ev.stopPropagation(); };
+
+    if (!window.__mselOutsideBound) {
+      window.__mselOutsideBound = true;
+      var closeAllMsel = function (ev) {
+        try {
+          var hd = MH.getHostDoc();
+          Array.prototype.forEach.call(hd.querySelectorAll('.msel-wrap'), function (wrap) {
+            if (!wrap.contains(ev.target)) {
+              var p = wrap.querySelector('.msel-panel');
+              var t = wrap.querySelector('.msel-trigger');
+              if (p) p.style.display = 'none';
+              if (t) t.setAttribute('aria-expanded', 'false');
+            }
+          });
+        } catch (_) {}
+      };
+      d.addEventListener('click', closeAllMsel);
+      try { MH.getHostDoc().addEventListener('click', closeAllMsel); } catch (_) {}
+    }
+  }
+
+  function toggleGroupAutoFields() {
+    var tSel = $('groupModalType');
+    var wrap = $('groupAutoFields');
+    if (tSel && wrap) {
+      wrap.style.display = tSel.value === 'select' ? 'none' : '';
+    }
+  }
+
+  function openGroupModal(name) {
+    var g = null;
+    state.groupsInfo.forEach(function (x) { if (x.name === name) g = x; });
+    var isBuiltin = g && (g.name === 'PROXY' || g.name === 'AUTO-DELAY');
+
+    $('groupModalOldName').value = g ? g.name : '';
+    $('groupModalName').value = g ? g.name : '';
+    $('groupModalName').readOnly = !!isBuiltin;
+    $('groupModalType').value = g ? (g.type || 'select') : 'select';
+    $('groupModalFilter').value = (g && g.filter) || '';
+    $('groupModalExclude').value = (g && g.exclude_filter) || '';
+    $('groupModalUrl').value = (g && g.url) || 'https://www.gstatic.com/generate_204';
+    $('groupModalInterval').value = (g && g.interval) || 180;
+    toggleGroupAutoFields();
+
+    var curUse = (g && g.use) || [];
+    renderMultiSelectSubs(curUse);
+    MH.openHostModal('groupModal', g ? ('编辑代理分组：' + g.name) : '新建代理分组', false);
+    MH.api('api/providers').then(function (r) {
+      state.subItems = r.sub_providers || [];
+      renderMultiSelectSubs(curUse);
+    }).catch(function () {});
+  }
+
+  // ---- Group Member Picker Modal (supports concrete nodes + nested sub-groups) ----
+  function renderGroupPickList() {
+    var listEl = $('groupPickList');
+    if (!listEl) return;
+    var gname = $('groupPickName').value;
+    var q = ($('groupPickSearch').value || '').trim().toLowerCase();
+    var html = '';
+
+    // Allow selecting other proxy groups as nested members too (e.g. PROXY -> AUTO-DELAY).
+    state.groupsInfo.forEach(function (g) {
+      if (g.name === gname) return;
+      if (q && g.name.toLowerCase().indexOf(q) < 0 && '策略组'.indexOf(q) < 0) return;
+      var ck = !!pickChecked[g.name];
+      html += '<label class="pick-item"><input type="checkbox" class="gp-item-chk" data-n="' + esc(g.name) + '" ' + (ck ? 'checked' : '') + '>' +
+        '<span title="' + esc(g.name) + '"><b>' + esc(g.name) + '</b> <small class="muted">[策略组 · ' + esc(MH.groupTypeLabel(g.type)) + ']</small></span></label>';
+    });
+
+    state.poolItems.forEach(function (it) {
+      var hay = (it.name + ' ' + it.type + ' ' + it.server + ' ' + (it.tag || '') + ' ' + (it.source_name || '')).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      var ck = !!pickChecked[it.name];
+      html += '<label class="pick-item"><input type="checkbox" class="gp-item-chk" data-n="' + esc(it.name) + '" ' + (ck ? 'checked' : '') + '>' +
+        '<span title="' + esc(it.name) + '"><b>' + esc(it.name) + '</b> <small class="muted">[' + esc(it.type) + ' · ' + esc(it.tag || it.source_name) + ']</small></span></label>';
+    });
+
+    listEl.innerHTML = html || '<div class="empty" style="grid-column:1/-1">暂无可挑选的节点或策略组，请先在「代理节点」添加订阅或手动节点</div>';
+    updateGroupPickCount();
+    Array.prototype.forEach.call(listEl.querySelectorAll('.gp-item-chk'), function (cb) {
+      cb.onchange = function () {
+        pickChecked[cb.getAttribute('data-n')] = cb.checked;
+        updateGroupPickCount();
+      };
+    });
+  }
+
+  function updateGroupPickCount() {
+    var n = 0;
+    Object.keys(pickChecked).forEach(function (k) { if (pickChecked[k]) n++; });
+    var el = $('groupPickCount');
+    if (el) el.textContent = '已选 ' + n + ' 项';
+  }
+
+  function openGroupPickModal(gname) {
+    var g = null;
+    state.groupsInfo.forEach(function (x) { if (x.name === gname) g = x; });
+    if (!g) return;
+    MH.api('api/pool').then(function (res) {
+      state.poolItems = res.items || [];
+      $('groupPickName').value = gname;
+      $('groupPickSearch').value = '';
+      pickChecked = {};
+      (g.proxies || []).forEach(function (m) { if (m !== 'DIRECT') pickChecked[m] = true; });
+      MH.openHostModal('groupPickModal', '挑选分组成员：' + gname, true);
+      renderGroupPickList();
+    }).catch(function (e) { MH.toast('读取节点池失败：' + e.message, 'err'); });
+  }
+
+  function initGroupsTab() {
+    $('btnNewGroupTop').onclick = function () { openGroupModal(''); };
+    $('groupModalType').onchange = toggleGroupAutoFields;
+
+    // Diagnose bar
+    $('diagForm').onsubmit = function (ev) {
+      ev.preventDefault();
+      var v = $('diagInput').value.trim();
+      if (!v) return;
+      MH.api('api/diagnose', { input: v }).then(function (r) {
+        var box = $('diagBox');
+        box.style.display = '';
+        var quickBtn = '<button type="button" class="btn ghost mini-btn" id="btnDiagQuickRule" style="margin-left:8px">为此目标加规则</button>';
+        if (r.rejected) {
+          box.className = 'hint amber mt10';
+          box.innerHTML = '<b>已拦截 (REJECT)</b>' + quickBtn + '<br><small>命中：<code>' + esc(r.rule) + '</code></small>';
+        } else if (r.proxied) {
+          box.className = 'hint blue mt10';
+          box.innerHTML = '<b>走代理</b> → 分组 <code>' + esc(r.target) + '</code>（当前出口：<b>' + esc(r.exit_node) + '</b>）' + quickBtn +
+            '<br><small>命中：<code>' + esc(r.rule) + '</code> · ' + (r.fake_ip ? 'Fake-IP 隧道接管' : 'IP 规则接管') + (r.dns_info ? ' · DNS: ' + esc(r.dns_info) : '') + '</small>';
+        } else {
+          box.className = 'hint mt10';
+          box.innerHTML = '<b style="color:var(--green)">直连 (DIRECT)</b> → 走原厂 FFE 硬件加速' + quickBtn +
+            '<br><small>命中：<code>' + esc(r.rule) + '</code>' + (r.dns_info ? ' · DNS: ' + esc(r.dns_info) : '') + '</small>';
+        }
+        var qb = $('btnDiagQuickRule');
+        if (qb) qb.onclick = function () {
+          var isIp = /^[0-9.:]+$/.test(r.input || v);
+          MH.openQuickRuleModal(isIp ? '' : (r.input || v), isIp ? (r.input || v) : '', '', '');
+        };
+        MH.sync();
+      }).catch(function (e) { MH.toast(e.message, 'err'); });
+    };
+
+    $('btnConfirmGroupModal').onclick = function () {
+      var name = $('groupModalName').value.trim();
+      if (!name) { MH.toast('请填写分组名称', 'err'); return; }
+      var useList = [];
+      var msBox = $('groupModalSubs');
+      if (msBox) {
+        Array.prototype.forEach.call(msBox.querySelectorAll('input[data-val]:checked'), function (cb) {
+          useList.push(cb.getAttribute('data-val'));
+        });
+      }
+      var oldName = $('groupModalOldName').value;
+      var oldG = null;
+      state.groupsInfo.forEach(function (x) { if (x.name === oldName) oldG = x; });
+      var btn = $('btnConfirmGroupModal');
+      btn.disabled = true; btn.textContent = '保存中…';
+      MH.api('api/groups/upsert', {
+        old_name: oldName,
+        name: name,
+        type: $('groupModalType').value,
+        proxies: oldG ? (oldG.proxies || []) : [],
+        use: useList,
+        filter: $('groupModalFilter').value.trim(),
+        exclude_filter: $('groupModalExclude').value.trim(),
+        url: $('groupModalUrl').value.trim(),
+        interval: Number($('groupModalInterval').value) || 180
+      }).then(function () {
+        MH.closeHostModal('groupModal');
+        MH.toast('分组「' + name + '」已保存并热生效', 'ok');
+        MH.ensureGroupNames().then(function () {
+          loadGroups(false);
+          if (MH.refreshOverview) MH.refreshOverview();
+        });
+      }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); }).finally(function () {
+        btn.disabled = false; btn.textContent = '保存分组';
+      });
+    };
+
+    $('groupPickSearch').oninput = renderGroupPickList;
+    $('btnGroupPickAll').onclick = function () {
+      var listEl = $('groupPickList');
+      if (!listEl) return;
+      Array.prototype.forEach.call(listEl.querySelectorAll('.gp-item-chk'), function (cb) {
+        cb.checked = true;
+        pickChecked[cb.getAttribute('data-n')] = true;
+      });
+      updateGroupPickCount();
+    };
+    $('btnGroupPickNone').onclick = function () {
+      pickChecked = {};
+      renderGroupPickList();
+    };
+    $('btnConfirmGroupPick').onclick = function () {
+      var gname = $('groupPickName').value;
+      var g = null;
+      state.groupsInfo.forEach(function (x) { if (x.name === gname) g = x; });
+      if (!g) return;
+      var chosen = Object.keys(pickChecked).filter(function (k) { return pickChecked[k]; });
+      var btn = $('btnConfirmGroupPick');
+      btn.disabled = true; btn.textContent = '保存中…';
+      MH.api('api/groups/upsert', {
+        old_name: g.name,
+        name: g.name,
+        type: g.type || 'select',
+        proxies: chosen,
+        use: g.use || [],
+        filter: g.filter || '',
+        exclude_filter: g.exclude_filter || '',
+        url: g.url || '',
+        interval: g.interval || 180
+      }).then(function () {
+        MH.closeHostModal('groupPickModal');
+        MH.toast('已更新分组「' + gname + '」的 ' + chosen.length + ' 个成员', 'ok');
+        MH.ensureGroupNames().then(function () {
+          loadGroups(false);
+          if (MH.loadPool) MH.loadPool();
+          if (MH.refreshOverview) MH.refreshOverview();
+        });
+      }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); }).finally(function () {
+        btn.disabled = false; btn.textContent = '保存成员';
+      });
+    };
+  }
+
+  MH.loadGroups = loadGroups;
+  MH.openGroupModal = openGroupModal;
+  MH.openGroupPickModal = openGroupPickModal;
+  MH.initGroupsTab = initGroupsTab;
+})();

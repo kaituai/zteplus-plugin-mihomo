@@ -1,0 +1,473 @@
+package rules
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
+)
+
+var privateCIDRs = []string{
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+	"192.168.0.0/16", "198.51.100.0/24", "203.0.113.0/24",
+	"224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+}
+
+// PrivateIPv4Prefixes returns reserved/private IPv4 blocks excluded from any proxy path.
+func PrivateIPv4Prefixes() []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(privateCIDRs))
+	for _, c := range privateCIDRs {
+		if p, err := netip.ParsePrefix(c); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+var wildcardChars = regexp.MustCompile(`[*?]`)
+
+// RuleToMihomo converts a RuleItem into a mihomo rule payload (without target) or false if invalid/private-proxied.
+func RuleToMihomo(r config.RuleItem) (string, bool) {
+	v := strings.TrimSpace(strings.ToLower(r.Value))
+	if v == "" {
+		return "", false
+	}
+	switch r.Type {
+	case "src-ipc":
+		cidr, ok := normalizeIPv4CIDR(v)
+		if !ok {
+			return "", false
+		}
+		return "SRC-IP-CIDR," + cidr, true
+
+	case "ipc":
+		if strings.Contains(v, "/") {
+			_, ipnet, err := net.ParseCIDR(v)
+			if err != nil {
+				return "", false
+			}
+			v = ipnet.String()
+			if ip4 := ipnet.IP.To4(); ip4 != nil {
+				if r.Target != "DIRECT" && overlapsPrivate(ipnet) {
+					return "", false
+				}
+				return "IP-CIDR," + v, true
+			}
+			return "IP-CIDR6," + v, true
+		}
+		ip := net.ParseIP(v)
+		if ip == nil {
+			return "", false
+		}
+		if ip4 := ip.To4(); ip4 != nil {
+			_, ipnet, _ := net.ParseCIDR(ip4.String() + "/32")
+			if r.Target != "DIRECT" && overlapsPrivate(ipnet) {
+				return "", false
+			}
+			return "IP-CIDR," + ip4.String() + "/32", true
+		}
+		return "IP-CIDR6," + v + "/128", true
+
+	case "domain":
+		v = strings.TrimPrefix(v, "*.")
+		if v == "" || strings.ContainsAny(v, " /\\:@") {
+			return "", false
+		}
+		return "DOMAIN," + v, true
+
+	case "keyword":
+		if v == "" || strings.ContainsAny(v, " /\\:@,") {
+			return "", false
+		}
+		return "DOMAIN-KEYWORD," + v, true
+
+	case "wildcard":
+		if !wildcardChars.MatchString(v) {
+			return "DOMAIN-SUFFIX," + strings.TrimPrefix(v, "."), true
+		}
+		return "DOMAIN-WILDCARD," + v, true
+
+	default: // suffix
+		v = strings.TrimPrefix(v, "*.")
+		v = strings.TrimPrefix(v, "+.")
+		if v == "" || strings.ContainsAny(v, " /\\:@") {
+			return "", false
+		}
+		return "DOMAIN-SUFFIX," + v, true
+	}
+}
+
+func normalizeIPv4CIDR(v string) (string, bool) {
+	if strings.Contains(v, "/") {
+		_, ipnet, err := net.ParseCIDR(v)
+		if err != nil || ipnet.IP.To4() == nil {
+			return "", false
+		}
+		return ipnet.String(), true
+	}
+	ip := net.ParseIP(v)
+	if ip == nil || ip.To4() == nil {
+		return "", false
+	}
+	return ip.To4().String() + "/32", true
+}
+
+func directMirrorURL(rawURL string) string {
+	const p = "https://raw.githubusercontent.com/"
+	if strings.HasPrefix(rawURL, p) {
+		return "https://gh-proxy.com/" + rawURL
+	}
+	return rawURL
+}
+
+func overlapsPrivate(target *net.IPNet) bool {
+	for _, p := range PrivateIPv4Prefixes() {
+		_, pn, _ := net.ParseCIDR(p.String())
+		if pn == nil || target == nil {
+			continue
+		}
+		if pn.Contains(target.IP) || target.Contains(pn.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+// CompileOutput is the result of compiling user rules into mihomo config & iptables sections.
+type CompileOutput struct {
+	MihomoRules    []string
+	FakeIPFilter   []string
+	RuleProviders  map[string]any
+	ProxyIPCIDRs   []string
+	DirectIPCIDRs  []string
+	ProxySrcCIDRs  []string
+	DirectSrcCIDRs []string
+	RuleCount      int
+}
+
+// Compile builds mihomo rules + Fake-IP filter rules + custom iptables CIDR lists.
+//
+// Strict rule priority (first match wins):
+//  1. Private/reserved CIDRs & intranet suffixes -> DIRECT (hard lock, never overridable)
+//  2. User custom rules in exact list order (including SRC-IP-CIDR per-device rules)
+//  3. Enabled scenario rules (Play store / downloads / AI / video / custom)
+//  4. Enabled remote rule-providers (MRS rule sets)
+//  5. MATCH,<DefaultTarget>
+//
+// Fake-IP strategy (critical for ZTEPlus redirect_cidrs=["198.18.0.0/15"] + FFE hardware offload):
+//   - CoreModeDirect: FakeIPFilter=["MATCH,real-ip"] and zero custom iptables redirects -> 100% stock FFE direct.
+//   - CoreModeGlobal: Intranet stays real-ip, tail is "MATCH,fake-ip" so all external domains enter tunnel.
+//   - CoreModeRule:   Each rule emits real-ip (DIRECT/REJECT) or fake-ip (proxy group);
+//     tail is "MATCH,real-ip" when DefaultTarget is DIRECT/REJECT, or "MATCH,fake-ip" when DefaultTarget is a proxy group.
+func Compile(s config.Settings) CompileOutput {
+	out := CompileOutput{RuleProviders: map[string]any{}}
+
+	// Hard intranet locks (always first in both rules and FakeIPFilter).
+	out.MihomoRules = append(out.MihomoRules, "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
+	for _, p := range PrivateIPv4Prefixes() {
+		if p.String() == "127.0.0.0/8" {
+			continue
+		}
+		out.MihomoRules = append(out.MihomoRules, fmt.Sprintf("IP-CIDR,%s,DIRECT,no-resolve", p.String()))
+	}
+	for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
+		out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+d+",DIRECT")
+		out.FakeIPFilter = append(out.FakeIPFilter, "DOMAIN-SUFFIX,"+d+",real-ip")
+	}
+
+	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
+	for _, g := range s.Groups {
+		groupTargets[g.Name] = true
+	}
+	validTarget := func(t string) bool { return groupTargets[t] }
+
+	proxyCIDRSet := map[string]bool{}
+	directCIDRSet := map[string]bool{}
+	proxySrcSet := map[string]bool{}
+	directSrcSet := map[string]bool{}
+	var overseaDeviceRules []string
+
+	// 0) Per-device policies: `direct` (exempt) & `global` (full proxy) apply immediately after intranet locks.
+	for _, dp := range s.DevicePolicies {
+		if !dp.Enabled {
+			continue
+		}
+		cidr, ok := normalizeIPv4CIDR(dp.IP)
+		if !ok {
+			continue
+		}
+		switch dp.Mode {
+		case config.DeviceModeDirect:
+			directSrcSet[cidr] = true
+			out.MihomoRules = append(out.MihomoRules, "SRC-IP-CIDR,"+cidr+",DIRECT")
+			out.RuleCount++
+		case config.DeviceModeGlobal:
+			tgt := dp.Target
+			if !validTarget(tgt) || tgt == "DIRECT" || tgt == "REJECT" {
+				tgt = "PROXY"
+			}
+			proxySrcSet[cidr] = true
+			out.MihomoRules = append(out.MihomoRules, "SRC-IP-CIDR,"+cidr+","+tgt)
+			out.RuleCount++
+		case config.DeviceModeOversea:
+			tgt := dp.Target
+			if !validTarget(tgt) || tgt == "DIRECT" || tgt == "REJECT" {
+				tgt = "PROXY"
+			}
+			// Redirect device TCP to 7892 so SNI override-destination defeats DNS pollution,
+			// while rule evaluation runs AFTER direct rules / rs-cn so domestic traffic stays DIRECT.
+			proxySrcSet[cidr] = true
+			overseaDeviceRules = append(overseaDeviceRules, "SRC-IP-CIDR,"+cidr+","+tgt)
+		}
+	}
+
+	// 1) User custom rules in exact priority order.
+	for _, r := range s.Rules {
+		if !r.Enabled {
+			continue
+		}
+		m, ok := RuleToMihomo(r)
+		if !ok {
+			continue
+		}
+		tgt := r.Target
+		if !validTarget(tgt) {
+			tgt = "DIRECT"
+		}
+		line := m + "," + tgt
+		switch {
+		case strings.HasPrefix(m, "SRC-IP-CIDR,"):
+			cidr := strings.TrimPrefix(m, "SRC-IP-CIDR,")
+			if tgt == "DIRECT" {
+				directSrcSet[cidr] = true
+			} else if tgt != "REJECT" {
+				proxySrcSet[cidr] = true
+			}
+		case strings.HasPrefix(m, "IP-CIDR"):
+			line += ",no-resolve"
+			cidr := strings.TrimPrefix(strings.TrimPrefix(m, "IP-CIDR6,"), "IP-CIDR,")
+			if tgt == "DIRECT" {
+				directCIDRSet[cidr] = true
+			} else if tgt != "REJECT" {
+				proxyCIDRSet[cidr] = true
+			}
+		default:
+			if tgt == "DIRECT" || tgt == "REJECT" {
+				out.FakeIPFilter = append(out.FakeIPFilter, m+",real-ip")
+			} else {
+				out.FakeIPFilter = append(out.FakeIPFilter, m+",fake-ip")
+			}
+		}
+		out.MihomoRules = append(out.MihomoRules, line)
+		out.RuleCount++
+	}
+
+	// 2) Scenario-based rules.
+	for _, sc := range s.SceneRules {
+		if !sc.Enabled || !validTarget(sc.Target) {
+			continue
+		}
+		for _, dom := range sc.Domains {
+			m, ok := RuleToMihomo(config.RuleItem{Type: "suffix", Value: dom, Target: sc.Target})
+			if !ok {
+				continue
+			}
+			out.MihomoRules = append(out.MihomoRules, m+","+sc.Target)
+			out.RuleCount++
+			action := "fake-ip"
+			if sc.Target == "DIRECT" || sc.Target == "REJECT" {
+				action = "real-ip"
+			}
+			out.FakeIPFilter = append(out.FakeIPFilter, m+","+action)
+		}
+	}
+
+	// 3) Native remote rule-providers (MRS).
+	for _, rp := range s.RuleProviders {
+		if !rp.Enabled {
+			continue
+		}
+		u := rp.URL
+		if rp.DownloadVia == "DIRECT" {
+			u = directMirrorURL(u)
+		}
+		prov := map[string]any{
+			"type": "http", "behavior": rp.Behavior, "format": "mrs", "url": u,
+			"path": "./rule-providers/" + rp.ID + ".mrs", "interval": 86400, "proxy": rp.DownloadVia,
+		}
+		out.RuleProviders[rp.ID] = prov
+		tgt := rp.Target
+		line := "RULE-SET," + rp.ID + "," + tgt
+		if rp.Behavior == "ipcidr" {
+			line += ",no-resolve"
+		}
+		out.MihomoRules = append(out.MihomoRules, line)
+		out.RuleCount++
+		if rp.Behavior == "domain" {
+			action := "fake-ip"
+			if tgt == "DIRECT" || tgt == "REJECT" {
+				action = "real-ip"
+			}
+			out.FakeIPFilter = append(out.FakeIPFilter, "RULE-SET,"+rp.ID+","+action)
+		}
+	}
+
+	// 3b) Per-device `oversea` policies run after custom/scene/MRS rules (e.g. rs-cn DIRECT) and before MATCH.
+	for _, line := range overseaDeviceRules {
+		out.MihomoRules = append(out.MihomoRules, line)
+		out.RuleCount++
+	}
+
+	dt := strings.TrimSpace(s.DefaultTarget)
+	if dt == "" || !validTarget(dt) {
+		dt = "DIRECT"
+	}
+	out.MihomoRules = append(out.MihomoRules, "MATCH,"+dt)
+
+	// Finalize Fake-IP tail and iptables lists based on CoreMode.
+	switch s.CoreMode {
+	case config.CoreModeDirect:
+		// Master switch OFF: disable Fake-IP and custom redirects completely -> 100% stock FFE direct.
+		out.FakeIPFilter = []string{"MATCH,real-ip"}
+		return out
+	case config.CoreModeGlobal:
+		// Global proxy: keep intranet real-ip (already at top of FakeIPFilter), route everything else to Fake-IP.
+		globalFilter := make([]string, 0, 8)
+		for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
+			globalFilter = append(globalFilter, "DOMAIN-SUFFIX,"+d+",real-ip")
+		}
+		// Keep explicit DIRECT device/domain locks? In global mode only intranet stays direct.
+		globalFilter = append(globalFilter, "MATCH,fake-ip")
+		out.FakeIPFilter = globalFilter
+	default:
+		if dt == "DIRECT" || dt == "REJECT" {
+			out.FakeIPFilter = append(out.FakeIPFilter, "MATCH,real-ip")
+		} else {
+			out.FakeIPFilter = append(out.FakeIPFilter, "MATCH,fake-ip")
+		}
+	}
+
+	for c := range directCIDRSet {
+		delete(proxyCIDRSet, c)
+		out.DirectIPCIDRs = append(out.DirectIPCIDRs, c)
+	}
+	for c := range proxyCIDRSet {
+		out.ProxyIPCIDRs = append(out.ProxyIPCIDRs, c)
+	}
+	for c := range directSrcSet {
+		delete(proxySrcSet, c)
+		out.DirectSrcCIDRs = append(out.DirectSrcCIDRs, c)
+	}
+	for c := range proxySrcSet {
+		out.ProxySrcCIDRs = append(out.ProxySrcCIDRs, c)
+	}
+	sort.Strings(out.DirectIPCIDRs)
+	sort.Strings(out.ProxyIPCIDRs)
+	sort.Strings(out.DirectSrcCIDRs)
+	sort.Strings(out.ProxySrcCIDRs)
+	return out
+}
+
+// DiagnoseResult holds structured diagnosis output for a domain or IP.
+type DiagnoseResult struct {
+	RuleText string
+	Target   string
+	FakeIP   bool
+	Matched  bool // true if matched a concrete local rule/intranet/mode; false if fell through to MRS/MATCH
+}
+
+// Diagnose simulates rule evaluation for a given host/IP against core mode, intranet locks, custom rules, and scenes.
+func Diagnose(s config.Settings, input string) (ruleText string, target string, fakeIP bool) {
+	r := DiagnoseDetailed(s, input)
+	return r.RuleText, r.Target, r.FakeIP
+}
+
+// DiagnoseDetailed returns whether the match was definitive locally or fell through to remote MRS / MATCH.
+func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
+	v := strings.ToLower(strings.TrimSpace(input))
+	isIP := net.ParseIP(v) != nil
+	for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
+		if !isIP && (v == d || strings.HasSuffix(v, "."+d)) {
+			return DiagnoseResult{"DOMAIN-SUFFIX," + d + " (内网内置直连)", "DIRECT", false, true}
+		}
+	}
+	if isIP {
+		if addr, err := netip.ParseAddr(v); err == nil {
+			for _, p := range PrivateIPv4Prefixes() {
+				if p.Contains(addr) {
+					return DiagnoseResult{"IP-CIDR," + p.String() + " (私网保护直连)", "DIRECT", false, true}
+				}
+			}
+		}
+	}
+	if s.CoreMode == config.CoreModeDirect {
+		return DiagnoseResult{"代理总开关已关闭（直连模式）", "DIRECT", false, true}
+	}
+	if s.CoreMode == config.CoreModeGlobal {
+		return DiagnoseResult{"全局代理模式（非内网全部走隧道）", "PROXY", !isIP, true}
+	}
+	for _, r := range s.Rules {
+		if !r.Enabled {
+			continue
+		}
+		m, ok := RuleToMihomo(r)
+		if !ok {
+			continue
+		}
+		parts := strings.SplitN(m, ",", 2)
+		rt, payload := parts[0], parts[1]
+		switch rt {
+		case "DOMAIN-SUFFIX":
+			if !isIP && (v == payload || strings.HasSuffix(v, "."+payload)) {
+				return DiagnoseResult{m + " (自定义规则)", r.Target, r.Target != "DIRECT" && r.Target != "REJECT", true}
+			}
+		case "DOMAIN":
+			if !isIP && v == payload {
+				return DiagnoseResult{m + " (自定义规则)", r.Target, r.Target != "DIRECT" && r.Target != "REJECT", true}
+			}
+		case "DOMAIN-KEYWORD":
+			if !isIP && strings.Contains(v, payload) {
+				return DiagnoseResult{m + " (自定义规则)", r.Target, r.Target != "DIRECT" && r.Target != "REJECT", true}
+			}
+		case "DOMAIN-WILDCARD":
+			if !isIP && matchSimpleWildcard(payload, v) {
+				return DiagnoseResult{m + " (自定义规则)", r.Target, r.Target != "DIRECT" && r.Target != "REJECT", true}
+			}
+		case "IP-CIDR", "IP-CIDR6":
+			if isIP {
+				if _, ipnet, err := net.ParseCIDR(payload); err == nil && ipnet.Contains(net.ParseIP(v)) {
+					return DiagnoseResult{m + " (自定义规则)", r.Target, false, true}
+				}
+			}
+		}
+	}
+	for _, sc := range s.SceneRules {
+		if !sc.Enabled {
+			continue
+		}
+		for _, dom := range sc.Domains {
+			d := strings.ToLower(strings.TrimSpace(dom))
+			if !isIP && d != "" && (v == d || strings.HasSuffix(v, "."+d)) {
+				return DiagnoseResult{"场景分流: " + sc.Name + " (" + d + ")", sc.Target, sc.Target != "DIRECT" && sc.Target != "REJECT", true}
+			}
+		}
+	}
+	dt := s.DefaultTarget
+	if dt == "" {
+		dt = "DIRECT"
+	}
+	return DiagnoseResult{"MATCH (兜底策略)", dt, dt != "DIRECT" && dt != "REJECT", false}
+}
+
+func matchSimpleWildcard(pat, s string) bool {
+	reStr := regexp.QuoteMeta(pat)
+	reStr = strings.ReplaceAll(reStr, `\*`, ".*")
+	reStr = strings.ReplaceAll(reStr, `\?`, ".")
+	m, err := regexp.MatchString("^"+reStr+"$", s)
+	return err == nil && m
+}

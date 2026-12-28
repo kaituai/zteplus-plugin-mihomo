@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "id": "mihomo",
+  "name": "mihomo 智能分流代理",
+  "version": "1.0.0",
+  "revision": 60,
+  "icon": "assets/icon.svg",
+  "description": "基于 mihomo 内核原生策略组、多格式订阅与 Sniffer 的智能分流插件，支持按设备/域名/场景精细分流与实时连接透视，内网强制直连并保留原厂 FFE 硬件加速。",
+  "author": "kaituai",
+  "homepage": "https://github.com/kaituai/zteplus-plugin-mihomo",
+  "arch": "arm64",
+  "kind": "service",
+  "entry": "bin/run.sh",
+  "stop": "scripts/down.sh",
+  "restart": "on_failure",
+  "memory_mb": 128,
+  "cpu_affinity": "non_cpu0",
+  "privileged": true,
+  "config_files": [
+    {
+      "name": "settings.json",
+      "description": "mihomo 基础配置（推荐使用左侧「分流代理」可视化面板管理）",
+      "default": "{\n  \"core_mode\": \"rule\",\n  \"default_target\": \"DIRECT\",\n  \"sniffer_enabled\": true\n}\n"
+    }
+  ],
+  "network": {
+    "dns_port": 1058,
+    "redirect_tcp_port": 7892,
+    "redirect_cidrs": [
+      "198.18.0.0/15"
+    ],
+    "net_up": "scripts/net_up.sh",
+    "net_down": "scripts/net_down.sh"
+  },
+  "web_ui": {
+    "port": 9119,
+    "path": "/",
+    "mount": "menu",
+    "title": "分流代理"
+  },
+  "actions": [
+    {
+      "id": "status",
+      "label": "查看分流与节点状态",
+      "command": "scripts/status.sh",
+      "timeout_s": 10
+    }
+  ],
+  "mcp": {
+    "expose_status": true
+  }
+}

@@ -1,0 +1,22 @@
+# Build & runtime artifacts
+/build/
+/dist/
+/out/
+*.rpkg
+*.xz
+*.exe
+*.test
+
+# Downloaded upstream mihomo core cache
+.cache/
+__pycache__/
+*.pyc
+
+# Local IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Never commit signing private keys
+*.key

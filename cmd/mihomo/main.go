@@ -1,0 +1,517 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/engine"
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/firewall"
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/nodes"
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/rules"
+)
+
+// Default ports (must stay aligned with manifest.json network hooks).
+const (
+	DefaultHTTPPort       = 17890 // loopback-only mixed listener for companion benchmark & fetcher
+	DefaultRedirPort      = 7892  // manifest.network.redirect_tcp_port
+	DefaultDNSPort        = 1058  // manifest.network.dns_port (loopback 127.0.0.1)
+	DefaultControllerPort = 19097
+	DefaultWebUIPort      = 9119 // loopback 127.0.0.1 (served exclusively via ZTEPlus reverse proxy)
+)
+
+type App struct {
+	mu             sync.RWMutex
+	configDir      string
+	dataDir        string
+	runDir         string
+	pkgDir         string
+	upstream       string
+	hostDNSPort    int
+	secret         string
+	httpPort       int
+	redirPort      int
+	dnsPort        int
+	ctlPort        int
+	webPort        int
+	lanIP          string
+	lanBridge      string
+	bundledCoreVer string
+
+	settings config.Settings
+
+	mihomoPath    string
+	mihomoCmd     *exec.Cmd
+	mihomoMu      sync.Mutex
+	coreSwapMu    sync.Mutex
+	applyMu       sync.Mutex
+	plannedReload atomic.Bool
+
+	client      *engine.Client
+	fw          *firewall.Manager
+	notify      *Notifier
+	logBuf      *LogBuffer
+	benchSlotMu sync.Mutex
+	benchJob    benchJob
+	exitJob     exitJob
+}
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+	log.SetPrefix("[mihomo] ")
+
+	exeDir := ""
+	if p, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(p)
+	}
+	pkgDir := getenv("RPKG_PKG_DIR", filepath.Clean(filepath.Join(exeDir, "..")))
+	configDir := getenv("RPKG_CONFIG_DIR", filepath.Join(pkgDir, "config"))
+	dataDir := getenv("RPKG_DATA_DIR", filepath.Join(pkgDir, "data"))
+	runDir := getenv("RPKG_RUNTIME_DIR", "/var/run/zteplus/rpkg-v1/mihomo")
+	webPort := envInt("RPKG_ADMIN_PORT", DefaultWebUIPort)
+
+	s, err := config.Load(configDir, dataDir)
+	if err != nil {
+		log.Printf("load settings warning: %v (using defaults)", err)
+		s = config.Default()
+	}
+	// Safety on cold start: avoid `global` mode during host readiness probes.
+	if s.CoreMode == config.CoreModeGlobal {
+		log.Printf("cold-start guard: resetting saved core_mode=global to rule for safe host readiness probes")
+		s.CoreMode = config.CoreModeRule
+	}
+
+	a := &App{
+		configDir:      configDir,
+		dataDir:        dataDir,
+		runDir:         runDir,
+		pkgDir:         pkgDir,
+		upstream:       strings.TrimSpace(os.Getenv("RPKG_UPSTREAM_DNS")),
+		hostDNSPort:    envInt("RPKG_DNS_PORT", 0),
+		secret:         randomHex(16),
+		httpPort:       DefaultHTTPPort,
+		redirPort:      envInt("MIHOMO_REDIR_PORT", DefaultRedirPort),
+		dnsPort:        envInt("MIHOMO_DNS_PORT", DefaultDNSPort),
+		ctlPort:        DefaultControllerPort,
+		webPort:        webPort,
+		lanIP:          getenv("RPKG_LAN_IP", "192.168.5.1"),
+		lanBridge:      getenv("RPKG_LAN_BRIDGE", "br0"),
+		bundledCoreVer: getenv("MIHOMO_BUNDLED_VERSION", ""),
+		settings:       s,
+		mihomoPath:     getenv("MIHOMO_BIN", filepath.Join(runDir, "mihomo")),
+	}
+	a.client = engine.NewClient(a.ctlPort, a.secret)
+	a.fw = &firewall.Manager{LanIface: a.lanBridge, RedirPort: a.redirPort}
+	a.notify = NewNotifier()
+	a.logBuf = NewLogBuffer(400)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	if err := os.MkdirAll(a.dataDir, 0o755); err != nil {
+		log.Fatalf("mkdir data dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(a.runDir, "core-data", "providers"), 0o755); err != nil {
+		log.Fatalf("mkdir mihomo tmpfs data dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(a.runDir, "core-data", "rule-providers"), 0o755); err != nil {
+		log.Fatalf("mkdir rule-providers tmpfs dir: %v", err)
+	}
+	// Restore tmpfs caches before generating initial config.yaml so file-based subscriptions and MRS sets are ready.
+	a.restoreProviderCacheToTmpfs()
+	a.restoreRuleProvidersFromCache()
+	a.loadProbeCaches()
+	_ = os.WriteFile(filepath.Join(a.runDir, "mihomo.pid"), []byte(strconv.Itoa(os.Getpid())), 0o644)
+
+	a.reapStaleMihomo()
+
+	if _, comp, err := a.writeConfigFile(); err != nil {
+		log.Printf("initial write config.yaml failed: %v", err)
+	} else {
+		a.reconcileFirewall(ctx, comp)
+	}
+	a.saveCurrentSettings()
+
+	go a.superviseMihomo(ctx)
+	go a.runSubscriptionScheduler(ctx)
+	go a.runMainNodeMonitor(ctx)
+
+	mux := a.routes()
+	// Bind Web UI strictly to 127.0.0.1 (accessed via ZTEPlus host reverse proxy with auth & CSRF protection).
+	srv := &http.Server{
+		Addr:              fmt.Sprintf("127.0.0.1:%d", a.webPort),
+		Handler:           a.guardMiddleware(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	log.Printf("companion web UI listening on 127.0.0.1:%d (LAN_IP=%s BR=%s), mihomo dns=127.0.0.1:%d redir=%d",
+		a.webPort, a.lanIP, a.lanBridge, a.dnsPort, a.redirPort)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("web server exited: %v", err)
+		stop()
+	}
+	a.stopMihomo()
+	a.fw.Cleanup(context.Background())
+	log.Printf("mihomo companion stopped cleanly")
+}
+
+func (a *App) guardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err == nil {
+			ip := net.ParseIP(host)
+			if ip != nil && !(ip.IsLoopback() || ip.IsPrivate()) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/rpkg-ui/mihomo") {
+			rest := strings.TrimPrefix(r.URL.Path, "/api/v1/rpkg-ui/mihomo")
+			if rest == "" {
+				http.Redirect(w, r, "/api/v1/rpkg-ui/mihomo/", http.StatusMovedPermanently)
+				return
+			}
+			r.URL.Path = rest
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) getMihomoPath() string {
+	a.mihomoMu.Lock()
+	defer a.mihomoMu.Unlock()
+	return a.mihomoPath
+}
+
+func (a *App) setMihomoPath(p string) {
+	a.mihomoMu.Lock()
+	a.mihomoPath = p
+	a.mihomoMu.Unlock()
+}
+
+func (a *App) requestFastCoreRestart() {
+	a.plannedReload.Store(true)
+	a.mihomoMu.Lock()
+	cmd := a.mihomoCmd
+	a.mihomoMu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
+func (a *App) stopCoreAndWait() {
+	a.plannedReload.Store(true)
+	a.mihomoMu.Lock()
+	cmd := a.mihomoCmd
+	a.mihomoMu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	for i := 0; i < 30; i++ {
+		a.mihomoMu.Lock()
+		alive := a.mihomoCmd != nil
+		a.mihomoMu.Unlock()
+		if !alive {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func (a *App) superviseMihomo(ctx context.Context) {
+	backoff := 2 * time.Second
+	for ctx.Err() == nil {
+		// Wait if a core binary swap is currently replacing the ELF on tmpfs.
+		a.coreSwapMu.Lock()
+		a.coreSwapMu.Unlock()
+
+		_ = os.MkdirAll(filepath.Join(a.runDir, "core-data", "providers"), 0o755)
+		_ = os.MkdirAll(filepath.Join(a.runDir, "core-data", "rule-providers"), 0o755)
+		if _, err := os.Stat(filepath.Join(a.runDir, "config.yaml")); err != nil {
+			_, _, _ = a.writeConfigFile()
+		}
+		args := []string{
+			"-d", filepath.Join(a.runDir, "core-data"),
+			"-f", filepath.Join(a.runDir, "config.yaml"),
+		}
+		cmd := exec.CommandContext(ctx, a.getMihomoPath(), args...)
+		// Isolate Go memory budgets: companion stays at 16MiB, mihomo core gets 72MiB inside 128MiB cgroup.
+		cmd.Env = replaceEnv(os.Environ(), "GOMEMLIMIT", getenv("MIHOMO_CORE_GOMEMLIMIT", "72MiB"))
+		cmd.Stdout = io.MultiWriter(os.Stdout, a.logBuf)
+		cmd.Stderr = io.MultiWriter(os.Stderr, a.logBuf)
+		cmd.SysProcAttr = sysProcAttr()
+
+		startedAt := time.Now()
+		if err := cmd.Start(); err != nil {
+			log.Printf("start mihomo failed: %v (retry in %s)", err, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 20*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		a.mihomoMu.Lock()
+		a.mihomoCmd = cmd
+		a.mihomoMu.Unlock()
+		_ = os.WriteFile(filepath.Join(a.runDir, "mihomo.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+		log.Printf("mihomo started (pid=%d)", cmd.Process.Pid)
+
+		// Capture bundled core version on first successful startup.
+		go func() {
+			for i := 0; i < 15; i++ {
+				time.Sleep(1 * time.Second)
+				vCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				ver, err := a.client.CoreVersion(vCtx)
+				cancel()
+				if err == nil && ver != "" {
+					a.mu.Lock()
+					if a.bundledCoreVer == "" {
+						a.bundledCoreVer = ver
+					}
+					a.mu.Unlock()
+					// Sync initial GLOBAL group selection if needed & persist downloaded MRS into tmpfs cache.
+					a.syncRuleProvidersToCache()
+					return
+				}
+			}
+		}()
+
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+
+		select {
+		case <-ctx.Done():
+			terminateProcess(cmd.Process.Pid)
+			select {
+			case <-done:
+			case <-time.After(4 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+			}
+			return
+		case err := <-done:
+			a.mihomoMu.Lock()
+			a.mihomoCmd = nil
+			a.mihomoMu.Unlock()
+
+			// Reset backoff after a planned restart (hot core upgrade) or stable run (>= 30s).
+			planned := a.plannedReload.Swap(false)
+			uptime := time.Since(startedAt)
+			if planned {
+				backoff = 2 * time.Second
+				log.Printf("mihomo stopped for planned reload; restarting immediately")
+				continue
+			}
+			if uptime >= 30*time.Second {
+				backoff = 2 * time.Second
+			}
+			log.Printf("mihomo exited unexpectedly after %s: %v (restarting in %s)", uptime.Round(time.Second), err, backoff)
+			a.notifyIf("core_crash", "mihomo-core-crash", "mihomo 内核异常退出已自动拉起",
+				fmt.Sprintf("mihomo 运行 %s 后异常退出（%v），伴侣进程将在 %s 后自动拉起。", uptime.Round(time.Second), err, backoff),
+				"error", 10*time.Minute)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+		}
+	}
+}
+
+func (a *App) stopMihomo() {
+	a.mihomoMu.Lock()
+	cmd := a.mihomoCmd
+	a.mihomoMu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		terminateProcess(cmd.Process.Pid)
+	}
+}
+
+func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
+	a.mu.RLock()
+	coreMode := a.settings.CoreMode
+	rejectQuic := a.settings.RejectQUIC
+	a.mu.RUnlock()
+
+	a.fw.RedirPort = a.redirPort
+	// When master switch is OFF (direct mode), also turn off QUIC rejection and custom CIDR redirects -> 100% FFE direct.
+	if coreMode == config.CoreModeDirect {
+		a.fw.RejectQUIC = false
+		a.fw.Cleanup(ctx)
+		return
+	}
+	a.fw.RejectQUIC = rejectQuic
+	if err := a.fw.Apply(ctx, comp.ProxyIPCIDRs, comp.DirectIPCIDRs, comp.ProxySrcCIDRs, comp.DirectSrcCIDRs); err != nil {
+		log.Printf("iptables apply warning: %v", err)
+	}
+}
+
+// writeConfigFile renders config.yaml and writes atomically into runDir.
+func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
+	a.mu.RLock()
+	s := a.settings
+	a.mu.RUnlock()
+	_, manualOrdered, _ := parseManualNodes(s.ManualNodes)
+
+	materialized := a.materializePoolProxies()
+	referenced := map[string]bool{}
+	for _, g := range s.Groups {
+		for _, m := range g.Proxies {
+			referenced[m] = true
+		}
+	}
+	extra := map[string]nodes.Proxy{}
+	for name, p := range materialized {
+		if referenced[name] {
+			extra[name] = p
+		}
+	}
+	opts := engine.BuildOptions{
+		ExtraProxies:  extra,
+		ReadyFileSubs: a.readySubProviderIDs(s.SubProviders),
+		HostDNSPort:   a.hostDNSPort,
+	}
+	yamlBytes, comp, err := engine.BuildMihomoConfigWithOptions(s, manualOrdered, a.upstream, a.httpPort, a.redirPort, a.dnsPort, a.ctlPort, a.secret, opts)
+	if err != nil {
+		return nil, rules.CompileOutput{}, err
+	}
+	cfgPath := filepath.Join(a.runDir, "config.yaml")
+	tmpPath := cfgPath + ".tmp"
+	if err := os.WriteFile(tmpPath, yamlBytes, 0o600); err != nil {
+		return nil, rules.CompileOutput{}, err
+	}
+	if err := os.Rename(tmpPath, cfgPath); err != nil {
+		return nil, rules.CompileOutput{}, err
+	}
+	return yamlBytes, comp, nil
+}
+
+// applyEngine writes config, reconciles iptables, hot-reloads mihomo, and syncs tmpfs rule cache.
+func (a *App) applyEngine(ctx context.Context) error {
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+
+	yamlBytes, comp, err := a.writeConfigFile()
+	if err != nil {
+		return err
+	}
+	a.reconcileFirewall(ctx, comp)
+
+	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		if err := a.client.Ping(readyCtx); err == nil {
+			break
+		}
+		select {
+		case <-readyCtx.Done():
+			return nil
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	var reloadErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		reloadErr = a.client.ReloadConfig(ctx, yamlBytes, true)
+		if reloadErr == nil {
+			// Ensure GLOBAL group points to PROXY when running in global mode.
+			a.mu.RLock()
+			mode := a.settings.CoreMode
+			a.mu.RUnlock()
+			if mode == config.CoreModeGlobal {
+				_ = a.client.SelectProxy(ctx, "GLOBAL", "PROXY")
+			}
+			go func() {
+				time.Sleep(1500 * time.Millisecond)
+				a.syncRuleProvidersToCache()
+			}()
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("hot reload config: %w", reloadErr)
+		case <-time.After(2000 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("hot reload config: %w", reloadErr)
+}
+
+func (a *App) saveCurrentSettings() {
+	a.mu.RLock()
+	s := a.settings
+	a.mu.RUnlock()
+	if err := config.SaveUser(a.dataDir, s); err != nil {
+		log.Printf("save user settings error: %v", err)
+	}
+}
+
+func replaceEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			out = append(out, prefix+val)
+			found = true
+		} else {
+			out = append(out, kv)
+		}
+	}
+	if !found {
+		out = append(out, prefix+val)
+	}
+	return out
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func getenv(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(k string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}

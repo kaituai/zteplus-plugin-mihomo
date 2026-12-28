@@ -1,0 +1,80 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/nodes"
+	"gopkg.in/yaml.v3"
+)
+
+func TestBuildMihomoConfigSecurityAndGroups(t *testing.T) {
+	s := config.Default()
+	s.SubProviders = []config.SubProvider{
+		{ID: "sub-1", Name: "机场A", URL: "https://sub.example.com/feed", Enabled: true, IntervalSec: 86400},
+	}
+	s.Groups = append(s.Groups, config.ProxyGroupSpec{
+		Name: "香港自动", Type: config.GroupTypeURLTest,
+		Use: []string{"sub-1"}, Filter: "香港|HK", ExcludeFilter: "官网", Interval: 180,
+	})
+	proxies := []nodes.Proxy{
+		{"name": "台湾-1", "type": "vless", "server": "tw1.example.com", "port": 443, "uuid": "u1"},
+		{"name": "台湾-2", "type": "vless", "server": "tw2.example.com", "port": 443, "uuid": "u2"},
+	}
+	opts := BuildOptions{
+		ReadyFileSubs: map[string]bool{"sub-1": true},
+		HostDNSPort:   1054,
+	}
+	raw, _, err := BuildMihomoConfigWithOptions(s, proxies, "127.0.0.1:44077", 17890, 7892, 1058, 19097, "sec123", opts)
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "listen: 127.0.0.1:1058") {
+		t.Fatalf("DNS must bind strictly to 127.0.0.1:1058:\n%s", text)
+	}
+	if !strings.Contains(text, "listen: 127.0.0.1") || strings.Contains(text, "mixed-port:") {
+		t.Fatalf("internal mixed listener must bind strictly to 127.0.0.1 via listeners:\n%s", text)
+	}
+	if !strings.Contains(text, "type: file") {
+		t.Fatalf("subscription providers must use type: file managed by companion:\n%s", text)
+	}
+	if !strings.Contains(text, "override-destination: true") || !strings.Contains(text, "force-dns-mapping: true") {
+		t.Fatalf("sniffer must enable override-destination & force-dns-mapping:\n%s", text)
+	}
+
+	var doc struct {
+		Groups []map[string]any `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("invalid yaml: %v", err)
+	}
+	foundGlobal, foundHK := false, false
+	for _, g := range doc.Groups {
+		if g["name"] == "GLOBAL" {
+			foundGlobal = true
+		}
+		if g["name"] == "香港自动" && g["filter"] == "香港|HK" && g["exclude-filter"] == "官网" {
+			foundHK = true
+		}
+	}
+	if !foundGlobal || !foundHK {
+		t.Fatalf("missing expected GLOBAL or regex-filtered group (global=%v hk=%v)", foundGlobal, foundHK)
+	}
+}
+
+func TestValidateUpstreamDNS(t *testing.T) {
+	if got, ok := ValidateUpstreamDNS("127.0.0.1:44077", 1058, 1054); !ok || got != "udp://127.0.0.1:44077" {
+		t.Fatalf("expected valid loopback upstream, got %q %v", got, ok)
+	}
+	if _, ok := ValidateUpstreamDNS("127.0.0.1:1058", 1058, 1054); ok {
+		t.Fatalf("must reject self dnsPort to avoid loop")
+	}
+	if _, ok := ValidateUpstreamDNS("127.0.0.1:1054", 1058, 1054); ok {
+		t.Fatalf("must reject hostDNSPort to avoid loop")
+	}
+	if _, ok := ValidateUpstreamDNS("8.8.8.8:53", 1058, 1054); ok {
+		t.Fatalf("must reject non-loopback RPKG_UPSTREAM_DNS")
+	}
+}

@@ -1,0 +1,31 @@
+# mihomo — ZTEPlus 智能分流代理插件
+
+面向中兴路由器 **ZTEPlus 2.0+（RPKG v1）** 的 mihomo 透明分流代理插件（ARM64）。内嵌官方 [`mihomo`（Clash.Meta）v1.19.36](https://github.com/MetaCubeX/mihomo) ARM64 内核，外覆纯 Go 守护伴侣与 ZTEPlus 原生风格可视化面板。
+
+## 核心特性
+
+- **原厂 FFE/NPU 硬件加速保护**：通过 `redirect_cidrs: ["198.18.0.0/15"]` 与 `fake-ip-filter-mode: rule` 精准接管——国内与直连流量返回真实 IP 完整保留硬件直通，关闭总开关后 100% 恢复原厂直连。
+- **五大功能页**：
+  1. **实时连接 & 内核日志**：设备名识别、按设备筛选、暂停刷新、显示命中规则与上下行流量、一键置顶加入自定义规则；内置实时内核日志流视图（分级筛选、关键字搜索、暂停、复制与清空）。
+  2. **代理分组**：一站式新建/编辑/删除策略组、正则筛选/排除关键字、就地挑选成员、切换出口、延迟测速、按分组实测下载带宽（持久化缓存）与**真实落地出口 IP / 归属地探测**。
+  3. **代理节点**：统一代理池汇总订阅源与全协议手动节点——完整支持 mihomo 全部主流出站协议（`VLESS`、`VMess`、`Shadowsocks (SS)`、`ShadowsocksR (SSR)`、`Trojan`、`Hysteria`、`Hysteria2`、`TUIC`、`AnyTLS`、`Mieru`、`Snell`、`SSH`、`WireGuard (含 AmneziaWG)`、`ShadowQUIC`、`TrustTunnel`、`SOCKS5`、`HTTP/HTTPS`，改名无损保留全部传输参数）；伴侣统一万能解析 Clash YAML / Base64 / 分享链接并提取订阅流量与到期时间。
+  4. **分流规则**：可视化优先级链路、一键清理 Fake-IP 缓存、拖拽与一键置顶自定义规则、标准 Clash 规则批量导入、按局域网设备三模式分流（整机直连豁免 / 海外代理·国内直连 / 整机全代理，内置 SNI 防污染重写与 QUIC 回退）、场景分流与远程 MRS 规则库。
+  5. **代理设置**：运行与网络接管诊断、Sniffer / QUIC 拦截与测速地址配置、宿主通知中心分项开关与测试推送（含主出口节点离线/恢复监控）、mihomo 内核在线检查（自定义加速镜像）与本地上传 `.gz` / ARM64 ELF 无感热替换（自动校验回滚）、设置 JSON 备份导入。
+
+## 安全与 ZTEPlus 规范红线
+
+- **零外部端口暴露**：Web UI（`127.0.0.1:9119`，仅经 ZTEPlus 面板鉴权反代访问）、DNS（`127.0.0.1:1058`）与内部测速端口（`127.0.0.1:17890`）全部收口回环；透明 `redir-port: 7892` 受 `ZTEPLUS_PLUG_MIHOMO_GUARD` 保护。
+- **闪存保护与 `/Plugin >= 2.5 MiB` 红线**：MRS 规则缓存与测速/落地缓存只写入 tmpfs；订阅断电备份仅在内容哈希变化且闪存剩余 ≥ 4 MiB 时写入。
+- **双核亲和与内存隔离**：`cpu_affinity: "non_cpu0"`；伴侣 `GOMEMLIMIT=16MiB`、mihomo 内核 `72MiB`，安全运行在 `128 MiB` cgroup 内。
+
+## 构建与校验
+
+```bash
+go test ./...
+python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg
+```
+
+## 开源许可
+
+- 本项目代码基于 GPL-3.0（见 `LICENSE`）。
+- 内嵌 [mihomo](https://github.com/MetaCubeX/mihomo) 遵循上游 GPL-3.0 许可（详见 `THIRD_PARTY_NOTICES.md`）。
