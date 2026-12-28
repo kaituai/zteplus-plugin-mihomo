@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# ZTEPlus RPKG v1 entry script for mihomo.
+# ZTEPlus RPKG v1 entry script for mihomo (supports both full bundled and slim auto-bootstrap packages).
 # Pure POSIX shell builtins + clean separation between core ELF (/var/tmp tmpfs) and host runtime dir.
 
 SCRIPT_DIR="${0%/*}"
@@ -22,7 +22,7 @@ SELF_DIR="${RUN_DIR}/self"
 CORE_DIR="/var/tmp/zteplus-mihomo-core"
 
 mkdir -p "${DATA_DIR}" "${RUN_DIR}/core-data" "${SELF_DIR}" "${CORE_DIR}" 2>/dev/null || true
-rm -rf "/tmp/zteplus-mihome-self" 2>/dev/null || true
+rm -rf "/tmp/zteplus-mihome-self" /var/tmp/zteplus-mihome-core 2>/dev/null || true
 
 # Kill leftover orphan mihomo core processes so deleted tmpfs ELF inodes release immediately.
 for p in /proc/[0-9]*/cmdline; do
@@ -43,15 +43,6 @@ COMPANION_SRC="${PKG_DIR}/bin/companion.xz"
 MIHOMO_SRC="${PKG_DIR}/bin/mihomo.xz"
 
 [ -f "${COMPANION_SRC}" ] || { echo "mihomo: missing ${COMPANION_SRC}" >&2; exit 1; }
-[ -f "${MIHOMO_SRC}" ] || { echo "mihomo: missing ${MIHOMO_SRC}" >&2; exit 1; }
-
-# Ensure core dir has enough room (>=66 MiB); clean any stale mihomo file if not matching current stamp.
-MIHOMO_SZ="$(wc -c < "${MIHOMO_SRC}" 2>/dev/null | tr -d ' ' || echo 0)"
-CUR_STAMP=""
-[ -f "${CORE_DIR}/mihomo.stamp" ] && IFS= read -r CUR_STAMP < "${CORE_DIR}/mihomo.stamp" || true
-if [ "${CUR_STAMP}" != "${MIHOMO_SZ}" ]; then
-  rm -rf "${CORE_DIR:?}"/* 2>/dev/null || true
-fi
 
 decompress_payload() {
   src="$1"
@@ -83,10 +74,25 @@ decompress_payload() {
   mv -f "${stamp}.tmp.$$" "$stamp"
 }
 
-decompress_payload "${MIHOMO_SRC}" "${CORE_DIR}/mihomo"
+if [ -f "${MIHOMO_SRC}" ]; then
+  # Full package: decompress bundled mihomo core immediately (offline ready).
+  MIHOMO_SZ="$(wc -c < "${MIHOMO_SRC}" 2>/dev/null | tr -d ' ' || echo 0)"
+  CUR_STAMP=""
+  [ -f "${CORE_DIR}/mihomo.stamp" ] && IFS= read -r CUR_STAMP < "${CORE_DIR}/mihomo.stamp" || true
+  if [ "${CUR_STAMP}" != "${MIHOMO_SZ}" ]; then
+    rm -f "${CORE_DIR}/mihomo" "${CORE_DIR}/mihomo.stamp" 2>/dev/null || true
+  fi
+  decompress_payload "${MIHOMO_SRC}" "${CORE_DIR}/mihomo"
+  export MIHOMO_BIN="${CORE_DIR}/mihomo"
+  unset MIHOMO_BOOTSTRAP_CORE 2>/dev/null || true
+else
+  # Slim package: reuse core already in tmpfs if present, otherwise companion downloads it in background.
+  export MIHOMO_BIN="${CORE_DIR}/mihomo"
+  export MIHOMO_BOOTSTRAP_CORE="${CORE_DIR}/mihomo"
+fi
+
 decompress_payload "${COMPANION_SRC}" "${SELF_DIR}/companion"
 
-export MIHOMO_BIN="${CORE_DIR}/mihomo"
 export GOMEMLIMIT="${GOMEMLIMIT:-16MiB}"
 export MIHOMO_CORE_GOMEMLIMIT="${MIHOMO_CORE_GOMEMLIMIT:-72MiB}"
 if [ -f "${PKG_DIR}/bin/mihomo.version" ]; then

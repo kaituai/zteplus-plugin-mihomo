@@ -140,7 +140,9 @@ func main() {
 	a.loadProbeCaches()
 	_ = os.WriteFile(filepath.Join(a.runDir, "mihomo.pid"), []byte(strconv.Itoa(os.Getpid())), 0o644)
 
-	a.reapStaleMihomo()
+	if fi, err := os.Stat(a.getMihomoPath()); err == nil && fi.Size() > 10*1024*1024 {
+		a.reapStaleMihomo()
+	}
 
 	if _, comp, err := a.writeConfigFile(); err != nil {
 		log.Printf("initial write config.yaml failed: %v", err)
@@ -149,7 +151,16 @@ func main() {
 	}
 	a.saveCurrentSettings()
 
-	go a.superviseMihomo(ctx)
+	bootstrapTarget := strings.TrimSpace(os.Getenv("MIHOMO_BOOTSTRAP_CORE"))
+	coreMissing := false
+	if fi, err := os.Stat(a.getMihomoPath()); err != nil || fi.Size() < 10*1024*1024 {
+		coreMissing = true
+	}
+	if coreMissing && bootstrapTarget != "" {
+		log.Printf("mihomo core not yet present (slim package mode), will download to %s in background", bootstrapTarget)
+	} else {
+		go a.superviseMihomo(ctx)
+	}
 	go a.runSubscriptionScheduler(ctx)
 	go a.runMainNodeMonitor(ctx)
 
@@ -166,6 +177,10 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shCtx)
 	}()
+
+	if coreMissing && bootstrapTarget != "" {
+		go a.bootstrapCoreOnDemand(ctx, bootstrapTarget)
+	}
 
 	log.Printf("companion web UI listening on 127.0.0.1:%d (LAN_IP=%s BR=%s), mihomo dns=127.0.0.1:%d redir=%d",
 		a.webPort, a.lanIP, a.lanBridge, a.dnsPort, a.redirPort)

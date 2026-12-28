@@ -22,7 +22,7 @@ jobs:
         run: |
           CGO_ENABLED=0 go test ./...
           CGO_ENABLED=0 go vet ./...
-      - name: Build & verify .rpkg
+      - name: Build & verify full + slim .rpkg
         env:
           RPKG_SIGN_KEY: ${{ secrets.RPKG_SIGN_KEY }}
         run: |
@@ -32,12 +32,14 @@ jobs:
             printf '%s\n' "${RPKG_SIGN_KEY}" > /tmp/rpkg.key
             chmod 600 /tmp/rpkg.key
             python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg --key /tmp/rpkg.key --pub-out dist/publisher.pub
+            python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg --key /tmp/rpkg.key
             rm -f /tmp/rpkg.key
-            (cd dist && sha256sum mihomo-arm64.rpkg publisher.pub > SHA256SUMS.txt)
+            (cd dist && sha256sum mihomo-arm64.rpkg mihomo-arm64-slim.rpkg publisher.pub > SHA256SUMS.txt)
           else
-            echo "RPKG_SIGN_KEY not set; building unsigned package for local import."
+            echo "RPKG_SIGN_KEY not set; building unsigned packages for local import."
             python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg
-            (cd dist && sha256sum mihomo-arm64.rpkg > SHA256SUMS.txt)
+            python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg
+            (cd dist && sha256sum mihomo-arm64.rpkg mihomo-arm64-slim.rpkg > SHA256SUMS.txt)
           fi
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -50,5 +52,6 @@ jobs:
         with:
           files: |
             dist/mihomo-arm64.rpkg
+            dist/mihomo-arm64-slim.rpkg
             dist/publisher.pub
             dist/SHA256SUMS.txt

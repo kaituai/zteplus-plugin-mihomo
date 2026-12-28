@@ -521,6 +521,26 @@ func verifyGzippedARM64ELF(gzPath string) (int64, error) {
 	return int64(len(hdr)) + rest, nil
 }
 
+func verifyELFAtPath(p string) (int64, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return 0, err
+	}
+	fh, err := os.Open(p)
+	if err != nil {
+		return 0, err
+	}
+	defer fh.Close()
+	var hdr [20]byte
+	if _, err := io.ReadFull(fh, hdr[:]); err != nil {
+		return 0, err
+	}
+	if hdr[0] != 0x7f || hdr[1] != 'E' || hdr[2] != 'L' || hdr[3] != 'F' || hdr[4] != 2 || (uint16(hdr[18])|uint16(hdr[19])<<8) != 183 {
+		return 0, fmt.Errorf("not ARM64 ELF")
+	}
+	return fi.Size(), nil
+}
+
 func unpackGzToExecutable(gzPath, dstPath string) error {
 	f, err := os.Open(gzPath)
 	if err != nil {

@@ -115,6 +115,9 @@ def load_or_create_seed(key_path: Path | None) -> bytes | None:
 def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = None, skip_mihomo: bool = False) -> dict:
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     manifest["files"] = {}
+    if skip_mihomo:
+        # Slim package marker so companion knows offline bundle is absent (it auto-bootstraps into tmpfs).
+        manifest["description"] = manifest["description"] + "（精简版：首次启动自动下载官方 mihomo 内核）"
 
     stage: dict[str, bytes] = {}
     for rel in [
@@ -202,7 +205,7 @@ def main() -> int:
     p.add_argument("--out", type=Path, default=ROOT / "dist" / "mihomo-arm64.rpkg")
     p.add_argument("--key", type=Path, help="optional Ed25519 private seed file (0600)")
     p.add_argument("--pub-out", type=Path, help="optional path to write publisher .pub file")
-    p.add_argument("--skip-mihomo", action="store_true", help="skip bundling upstream mihomo binary (dev only)")
+    p.add_argument("--slim", "--skip-mihomo", dest="skip_mihomo", action="store_true", help="build slim variant (~2.5 MiB) without bundled mihomo binary (downloads core on first start)")
     args = p.parse_args()
     ensure_xz_tools()
     build(args.out.resolve(), args.key.resolve() if args.key else None, args.pub_out.resolve() if args.pub_out else None, args.skip_mihomo)

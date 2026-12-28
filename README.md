@@ -18,11 +18,21 @@
 - **闪存保护与 `/Plugin >= 2.5 MiB` 红线**：MRS 规则缓存与测速/落地缓存只写入 tmpfs；订阅断电备份仅在内容哈希变化且闪存剩余 ≥ 4 MiB 时写入。
 - **双核亲和与内存隔离**：`cpu_affinity: "non_cpu0"`；伴侣 `GOMEMLIMIT=16MiB`、mihomo 内核 `72MiB`，安全运行在 `128 MiB` cgroup 内。
 
+## 安装包版本选择（完整版 vs 精简版）
+
+每个正式 Release 同时发布两个相同 `id: "mihomo"` 的安装包（ZTEPlus 面板会根据 `/Plugin` 闪存剩余空间自动推荐）：
+
+- **`mihomo-arm64.rpkg`（完整离线版，约 18 MB）**：内嵌官方原版 `mihomo` ARM64 内核，完全离线开箱即用，适合首次安装或网络较差环境。
+- **`mihomo-arm64-slim.rpkg`（精简版，约 2.5 MB）**：只携带管理后台，首次启动时后台自动从优选加速通道拉取并校验官方 `mihomo` 内核到内存盘（`/var/tmp` tmpfs）后运行。可节省约 16 MiB `/Plugin` 闪存空间，运行后与完整版功能完全一致。
+
 ## 构建与校验
 
 ```bash
 go test ./...
+# 构建完整版
 python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg
+# 构建精简版
+python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg
 ```
 
 ## 开源许可
