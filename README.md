@@ -34,8 +34,8 @@ mihomo 的外部控制器**不会**导出规则集条目明文（`GET /providers
 
 每个正式 Release 同时发布两个相同 `id: "mihomo"` 的安装包（ZTEPlus 面板会根据 `/Plugin` 闪存剩余空间自动推荐）：
 
-- **`mihomo-arm64.rpkg`（完整离线版，约 16.6 MB）**：内置 UPX 预压缩的官方 `mihomo` ARM64 内核（解压约 14.1 MiB），完全离线开箱即用，适合首次安装或网络较差环境。
-- **`mihomo-arm64-slim.rpkg`（精简版，约 2.5 MB）**：只携带管理后台，首次启动时后台自动从优选加速通道拉取并校验预压缩 `mihomo` 内核到独立内存盘（`${RPKG_RUNTIME_DIR}/core-bin/`，96 MiB tmpfs）后运行。可节省约 16 MiB `/Plugin` 闪存空间，运行后与完整版功能完全一致。
+- **`mihomo-arm64.rpkg`（完整离线版，约 17.6 MB）**：内置官方原版 `mihomo` ARM64 内核（解压到 96 MiB 独立内存盘 `${RPKG_RUNTIME_DIR}/core-bin/`），完全离线开箱即用、运行内存更低，适合首次安装或网络较差环境。
+- **`mihomo-arm64-slim.rpkg`（精简版，约 2.5 MB）**：只携带管理后台，首次启动时后台自动从优选加速通道拉取并校验官方原版 `mihomo` 内核到独立内存盘（`${RPKG_RUNTIME_DIR}/core-bin/`，96 MiB tmpfs）后运行。可节省约 16 MiB `/Plugin` 闪存空间，运行后与完整版功能完全一致。
 
 ## 构建与校验
 

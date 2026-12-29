@@ -10,19 +10,21 @@ import (
 	"time"
 )
 
-// UPX-compressed official mihomo ARM64 binary size is ~14.1 MiB (vs ~63 MiB raw).
-// This fits comfortably inside ZTEPlus tmpfs even on standard/compact tiers where
-// /var/tmp only has ~25-50 MiB free, and downloads ~50% faster.
+// Slim bootstrap downloads the official mihomo ARM64 core (uncompressed ELF ~63 MiB) directly into
+// ${RPKG_RUNTIME_DIR}/core-bin/ (dedicated 96 MiB tmpfs mount). Raw ELF keeps code pages file-backed
+// and reclaimable by the kernel, keeping runtime RSS ~50 MiB lower than UPX-packed ELF.
 const pinnedBootstrapVersion = "v1.19.36"
 
-// defaultBootstrapUPXURLs returns pre-packed UPX .gz assets published alongside plugin releases.
-func defaultBootstrapUPXURLs(tag string) []string {
-	base := "https://github.com/kaituai/zteplus-plugin-mihomo/releases/download/core-prepacked"
-	name := "mihomo-linux-arm64-upx-" + pinnedBootstrapVersion + ".gz"
+// defaultBootstrapCoreURLs returns official MetaCubeX mihomo ARM64 .gz mirrors for slim first-boot download.
+// We deliberately use the UNCOMPRESSED official binary (xz/gz compressed in transit) instead of UPX-packed ELF:
+// UPX self-extraction expands code segments into non-reclaimable anonymous RAM (~81 MB RSS vs ~53 MB raw),
+// which caused cgroup OOM kills during config hot-reload on 512 MiB routers (ZTE Nebula MAX).
+func defaultBootstrapCoreURLs() []string {
+	official := "https://github.com/MetaCubeX/mihomo/releases/download/" + pinnedBootstrapVersion + "/mihomo-linux-arm64-" + pinnedBootstrapVersion + ".gz"
 	return []string{
-		"https://gh-proxy.com/" + base + "/" + name,
-		base + "/" + name,
-		"https://ghproxy.net/" + base + "/" + name,
+		"https://gh-proxy.com/" + official,
+		official,
+		"https://ghproxy.net/" + official,
 	}
 }
 
@@ -38,7 +40,7 @@ func proxyListenerAlive(port int) bool {
 
 // bootstrapCoreOnDemand handles slim package installs that do not bundle bin/mihomo.xz.
 // Companion starts with standby listeners bound so ZTEPlus readiness probes pass immediately,
-// then downloads & validates a UPX-compressed mihomo core (~14.1 MiB) into ${RPKG_RUNTIME_DIR}/core-bin/mihomo
+// then downloads & validates the official mihomo core into ${RPKG_RUNTIME_DIR}/core-bin/mihomo
 // (96 MiB tmpfs mount, avoiding the cramped /var/tmp filesystem).
 func (a *App) bootstrapCoreOnDemand(ctx context.Context, targetPath string) {
 	upgState.mu.Lock()
@@ -84,7 +86,9 @@ func (a *App) bootstrapCoreOnDemand(ctx context.Context, targetPath string) {
 	legacyCore := "/var/tmp/zteplus-mihomo-core/mihomo"
 	// Prefer fresh 14.1 MiB UPX core so tmpfs stays compact; only reuse legacy if download fails.
 
-	stagePath := filepath.Join(a.runDir, "core-bootstrap.gz")
+	// Stage bootstrap archive alongside target core on the dedicated 85MiB tmpfs (/var/tmp/zteplus-mihome-core)
+	// instead of ${RPKG_RUNTIME_DIR} (shared 96MiB tmpfs used by host upgrade staging).
+	stagePath := filepath.Join(filepath.Dir(targetPath), ".core-bootstrap.gz")
 	_ = os.MkdirAll(filepath.Dir(stagePath), 0o755)
 	_ = os.MkdirAll(filepath.Dir(targetPath), 0o755)
 	_ = os.Remove(stagePath)
@@ -97,24 +101,18 @@ func (a *App) bootstrapCoreOnDemand(ctx context.Context, targetPath string) {
 		minBytes int64
 	}
 	var srcs []bSrc
-	// Mirror sources for our pre-compressed 14.1 MiB UPX core (direct first since proxy isn't running yet!).
-	for i, u := range defaultBootstrapUPXURLs(pinnedBootstrapVersion) {
+	// Prefer direct mirror downloads first since loopback proxy (17890) is not running yet on first boot.
+	for i, u := range defaultBootstrapCoreURLs() {
 		srcs = append(srcs, bSrc{
-			label:    fmt.Sprintf("预压缩内核镜像 %d", i+1),
+			label:    fmt.Sprintf("官方内核加速镜像 %d", i+1),
 			url:      u,
 			proxy:    false,
-			minBytes: 10 * 1024 * 1024, // UPX ELF is ~14.1 MiB
+			minBytes: 10 * 1024 * 1024, // Uncompressed ELF is ~63 MB
 		})
 	}
-	// Fallback: official uncompressed gz (63 MiB ELF still fits in 96 MiB ${RPKG_RUNTIME_DIR}/core-bin).
-	officialURL := "https://github.com/MetaCubeX/mihomo/releases/download/" + pinnedBootstrapVersion + "/mihomo-linux-arm64-" + pinnedBootstrapVersion + ".gz"
-	srcs = append(srcs,
-		bSrc{label: "gh-proxy 官方内核源（直连）", url: "https://gh-proxy.com/" + officialURL, proxy: false, minBytes: 10 * 1024 * 1024},
-		bSrc{label: "GitHub 官方内核源（直连）", url: officialURL, proxy: false, minBytes: 10 * 1024 * 1024},
-	)
-	// Only try loopback proxy sources if local proxy port is actually listening.
+	// Only try loopback proxy sources if local proxy port is actually listening (e.g. user uploaded proxy config first).
 	if proxyListenerAlive(a.httpPort) {
-		srcs = append(srcs, bSrc{label: "gh-proxy（本地代理通道）", url: "https://gh-proxy.com/" + officialURL, proxy: true, minBytes: 10 * 1024 * 1024})
+		srcs = append(srcs, bSrc{label: "官方内核（本地代理通道）", url: defaultBootstrapCoreURLs()[1], proxy: true, minBytes: 10 * 1024 * 1024})
 	}
 
 	downloaded := false
@@ -129,8 +127,8 @@ func (a *App) bootstrapCoreOnDemand(ctx context.Context, targetPath string) {
 		upgState.Progress = 12
 		upgState.mu.Unlock()
 
-		rawSz, derr := downloadGzToStage(s.url, stagePath, s.proxy, a.httpPort, 4*time.Minute, func(gzGot int64) {
-			pct := 12 + int(gzGot*76/(15*1024*1024))
+		rawSz, derr := downloadGzToStage(s.url, stagePath, s.proxy, a.httpPort, 6*time.Minute, func(gzGot int64) {
+			pct := 12 + int(gzGot*76/(23*1024*1024))
 			if pct > 88 {
 				pct = 88
 			}

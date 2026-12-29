@@ -28,19 +28,18 @@ jobs:
         run: |
           chmod +x pack.sh bin/run.sh scripts/*.sh
           mkdir -p dist
-          CORE_GZ="dist/mihomo-linux-arm64-upx-v1.19.36.gz"
           if [ -n "${RPKG_SIGN_KEY:-}" ]; then
             printf '%s\n' "${RPKG_SIGN_KEY}" > /tmp/rpkg.key
             chmod 600 /tmp/rpkg.key
-            python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg --key /tmp/rpkg.key --pub-out dist/publisher.pub --upx-gz-out "$CORE_GZ"
+            python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg --key /tmp/rpkg.key --pub-out dist/publisher.pub
             python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg --key /tmp/rpkg.key
             rm -f /tmp/rpkg.key
-            (cd dist && sha256sum mihomo-arm64.rpkg mihomo-arm64-slim.rpkg mihomo-linux-arm64-upx-v1.19.36.gz publisher.pub > SHA256SUMS.txt)
+            (cd dist && sha256sum mihomo-arm64.rpkg mihomo-arm64-slim.rpkg publisher.pub > SHA256SUMS.txt)
           else
             echo "RPKG_SIGN_KEY not set; building unsigned packages for local import."
-            python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg --upx-gz-out "$CORE_GZ"
+            python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg
             python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg
-            (cd dist && sha256sum mihomo-arm64.rpkg mihomo-arm64-slim.rpkg mihomo-linux-arm64-upx-v1.19.36.gz > SHA256SUMS.txt)
+            (cd dist && sha256sum mihomo-arm64.rpkg mihomo-arm64-slim.rpkg > SHA256SUMS.txt)
           fi
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -54,5 +53,4 @@ jobs:
           files: |
             dist/mihomo-arm64.rpkg
             dist/mihomo-arm64-slim.rpkg
-            dist/mihomo-linux-arm64-upx-v1.19.36.gz
             dist/SHA256SUMS.txt

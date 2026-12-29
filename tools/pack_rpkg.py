@@ -290,7 +290,8 @@ def main() -> int:
     p.add_argument("--key", type=Path, help="optional Ed25519 private seed file (0600)")
     p.add_argument("--pub-out", type=Path, help="optional path to write publisher .pub file")
     p.add_argument("--slim", "--skip-mihomo", dest="skip_mihomo", action="store_true", help="build slim variant (~2.5 MiB) without bundled mihomo binary (downloads core on first start)")
-    p.add_argument("--raw-core", action="store_true", help="bundle uncompressed official core instead of UPX pre-packed (~14 MiB) core")
+    p.add_argument("--raw-core", action="store_true", default=True, help="bundle uncompressed official core (default, lowest runtime RAM)")
+    p.add_argument("--upx-core", action="store_true", help="opt-in: bundle UPX pre-packed core (not recommended due to higher anonymous RSS)")
     p.add_argument("--upx-gz-out", type=Path, help="also write UPX-compressed core .gz used by slim bootstrap download")
     args = p.parse_args()
     ensure_xz_tools()
@@ -299,7 +300,7 @@ def main() -> int:
         args.key.resolve() if args.key else None,
         args.pub_out.resolve() if args.pub_out else None,
         args.skip_mihomo,
-        args.raw_core,
+        not args.upx_core,
         args.upx_gz_out.resolve() if args.upx_gz_out else None,
     )
     return 0

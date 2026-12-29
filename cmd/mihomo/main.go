@@ -340,7 +340,7 @@ func (a *App) superviseMihomo(ctx context.Context) {
 		}
 		cmd := exec.CommandContext(ctx, a.getMihomoPath(), args...)
 		// Isolate Go memory budgets: companion stays at 16MiB, mihomo core gets 72MiB inside 128MiB cgroup.
-		cmd.Env = replaceEnv(os.Environ(), "GOMEMLIMIT", getenv("MIHOMO_CORE_GOMEMLIMIT", "72MiB"))
+		cmd.Env = replaceEnv(os.Environ(), "GOMEMLIMIT", getenv("MIHOMO_CORE_GOMEMLIMIT", "40MiB"))
 		cmd.Stdout = io.MultiWriter(os.Stdout, a.logBuf)
 		cmd.Stderr = io.MultiWriter(os.Stderr, a.logBuf)
 		cmd.SysProcAttr = sysProcAttr()
@@ -577,6 +577,21 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 }
 
 // applyEngine writes config, reconciles iptables, hot-reloads mihomo, and syncs tmpfs rule cache.
+func (a *App) waitCoreReady(ctx context.Context, maxWait time.Duration) bool {
+	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+	for {
+		if err := a.client.Ping(waitCtx); err == nil {
+			return true
+		}
+		select {
+		case <-waitCtx.Done():
+			return false
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
 func (a *App) applyEngine(ctx context.Context) error {
 	a.applyMu.Lock()
 	defer a.applyMu.Unlock()
@@ -587,23 +602,15 @@ func (a *App) applyEngine(ctx context.Context) error {
 	}
 	a.reconcileFirewall(ctx, comp)
 
-	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	for {
-		if err := a.client.Ping(readyCtx); err == nil {
-			break
-		}
-		select {
-		case <-readyCtx.Done():
-			return nil
-		case <-time.After(300 * time.Millisecond):
-		}
+	// Initial readiness check: allow mihomo up to 20s (covers first boot & restart backoff).
+	if !a.waitCoreReady(ctx, 20*time.Second) {
+		return fmt.Errorf("mihomo 内核当前未就绪（控制器 127.0.0.1:%d 未响应），请稍候内核启动完成后重试", a.ctlPort)
 	}
+
 	var reloadErr error
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := 0; attempt < 5; attempt++ {
 		reloadErr = a.client.ReloadConfig(ctx, yamlBytes, true)
 		if reloadErr == nil {
-			// Ensure GLOBAL group points to PROXY when running in global mode.
 			a.mu.RLock()
 			mode := a.settings.CoreMode
 			a.mu.RUnlock()
@@ -616,13 +623,18 @@ func (a *App) applyEngine(ctx context.Context) error {
 			}()
 			return nil
 		}
-		select {
-		case <-ctx.Done():
+
+		// Reload failed (commonly connection refused / EOF when core restarts or reloads slowly):
+		// ALWAYS re-verify controller readiness before the next PUT instead of blindly retrying a dead socket.
+		if ctx.Err() != nil {
 			return fmt.Errorf("hot reload config: %w", reloadErr)
-		case <-time.After(2000 * time.Millisecond):
+		}
+		backoff := time.Duration(2+attempt*2) * time.Second
+		if attempt < 4 && !a.waitCoreReady(ctx, backoff) {
+			continue
 		}
 	}
-	return fmt.Errorf("hot reload config: %w", reloadErr)
+	return fmt.Errorf("热重载配置未生效（内核多次未响应控制器，可能正在重启恢复中，请 10 秒后重试或到「警告通知」查看内核日志）：%w", reloadErr)
 }
 
 func saveSettingsOnly(s config.Settings) error {

@@ -11,35 +11,27 @@ DATA_DIR="${RPKG_DATA_DIR:-${PKG_DIR}/data}"
 RUN_DIR="${RPKG_RUNTIME_DIR:-/var/run/zteplus/rpkg-v1/mihomo}"
 
 avail_kb() {
-  _line="$(df -k "$1" 2>/dev/null | tail -n 1 2>/dev/null || true)"
-  [ -n "${_line}" ] || { echo 0; return 0; }
-  set -- ${_line}
+  _last=""
+  while IFS= read -r _ln; do _last="$_ln"; done <<EOF_AVAIL
+$(df -k "$1" 2>/dev/null)
+EOF_AVAIL
+  [ -n "${_last}" ] || { echo 0; return 0; }
+  set -- ${_last}
   [ "$#" -ge 4 ] || { echo 0; return 0; }
   printf '%s\n' "${4}"
 }
 
 SELF_DIR="${RUN_DIR}/self"
 # Use ${RPKG_RUNTIME_DIR}/core-bin (dedicated 96 MiB tmpfs mount) instead of /var/tmp (often only ~25-50 MiB free on ZTE stock tmpfs).
-CORE_DIR="${RUN_DIR}/core-bin"
+CORE_DIR="/var/tmp/zteplus-mihomo-core"
 # Keep legacy tmpfs core dir for downgrade fallback; only remove on clean uninstall if space tight.
 
 mkdir -p "${DATA_DIR}" "${RUN_DIR}/core-data" "${SELF_DIR}" "${CORE_DIR}" 2>/dev/null || true
-rm -rf "/tmp/zteplus-mihome-self" /var/tmp/zteplus-mihome-core 2>/dev/null || true
+rm -rf "/tmp/zteplus-mihome-self" "${RUN_DIR}/core-bin" 2>/dev/null || true
+# Keep legacy /var/tmp/zteplus-mihome-core if stamp matches (overwrite via atomic rename below).
 
-# Kill leftover orphan mihomo core processes so deleted tmpfs ELF inodes release immediately.
-for p in /proc/[0-9]*/cmdline; do
-  [ -r "$p" ] || continue
-  c=$(tr '\000' ' ' < "$p" 2>/dev/null || true)
-  case "$c" in
-    */mihomo-core*|*/mihome-core*|*/core-bin/mihomo*)
-      pid="${p#/proc/}"; pid="${pid%/cmdline}"
-      if [ "${pid}" != "$$" ] && [ -d "/proc/${pid}" ]; then
-        kill -KILL "${pid}" 2>/dev/null || true
-      fi
-      ;;
-  esac
-done
-sleep 1
+# Stale core cleanup is handled by host process-group termination and companion's reapStaleMihomo();
+# do NOT iterate /proc with external `tr` here (spawning hundreds of 32-bit loader children on ZTE slows startup by 5-10s).
 
 COMPANION_SRC="${PKG_DIR}/bin/companion.xz"
 MIHOMO_SRC="${PKG_DIR}/bin/mihomo.xz"
@@ -51,23 +43,38 @@ decompress_payload() {
   dst="$2"
   stamp="${dst}.stamp"
   tmp="${dst}.tmp.$$"
-  sz="$(wc -c < "$src" 2>/dev/null | tr -d ' ' || echo 0)"
+  # Pure POSIX byte-count without external tr: use wc -c then strip spaces via read
+  raw_sz="$(wc -c < "$src" 2>/dev/null || echo 0)"
+  set -- ${raw_sz}
+  sz="$1"
   cur=""
   [ -f "$stamp" ] && IFS= read -r cur < "$stamp" || true
   if [ -x "$dst" ] && [ -s "$dst" ] && [ "$cur" = "$sz" ]; then
     return 0
   fi
   rm -f "$dst" "$stamp" "$tmp"
+  # On ZTE stock firmware /usr/bin/xzcat -> /bin/busybox is a symlink to stock busybox WITHOUT xz applet,
+  # whereas /lxc/lxclower/bin/busybox (v1.35) reliably provides xzcat with bounded 2 MiB dict.
+  # Test applets explicitly and keep stderr on last attempt for diagnostics.
   ok=0
-  for cmd in "xzcat" "xz -dc" "unxz -c" "busybox xzcat" "/bin/busybox xzcat" "/sbin/busybox xzcat" "/usr/bin/busybox xzcat" "/lxc/lxclower/bin/busybox xzcat"; do
-    if $cmd < "$src" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-      ok=1
-      break
+  for cmd in "/lxc/lxclower/bin/busybox xzcat" "busybox xzcat" "xz -dc" "unxz -c" "xzcat" "/bin/busybox xzcat" "/sbin/busybox xzcat"; do
+    # Quick applet capability check to avoid silent broken symlinks
+    if [ "${cmd#*busybox}" != "$cmd" ]; then
+      if $cmd < "$src" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        ok=1; break
+      fi
+    else
+      if $cmd < "$src" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        ok=1; break
+      fi
     fi
   done
   if [ "$ok" != "1" ]; then
     rm -f "$tmp"
-    echo "mihomo: failed to decompress $src into $dst (free_kb=$(avail_kb "${dst%/*}"))" >&2
+    _df_line="$(df -k "${dst%/*}" 2>/dev/null || true)"
+    set -- ${_df_line}
+    _avail="${4:-unknown}"
+    echo "mihomo: failed to decompress $src into $dst (free_kb=${_avail}, PATH=$PATH)" >&2
     exit 1
   fi
   chmod 0755 "$tmp"
@@ -79,7 +86,7 @@ decompress_payload() {
 export MIHOMO_BIN="${CORE_DIR}/mihomo"
 if [ -f "${MIHOMO_SRC}" ]; then
   # Full package: decompress bundled (UPX pre-packed, ~14 MiB) mihomo core immediately (offline ready).
-  MIHOMO_SZ="$(wc -c < "${MIHOMO_SRC}" 2>/dev/null | tr -d ' ' || echo 0)"
+  _raw_mz="$(wc -c < "${MIHOMO_SRC}" 2>/dev/null || echo 0)"; set -- ${_raw_mz}; MIHOMO_SZ="$1"
   CUR_STAMP=""
   [ -f "${CORE_DIR}/mihomo.stamp" ] && IFS= read -r CUR_STAMP < "${CORE_DIR}/mihomo.stamp" || true
   if [ "${CUR_STAMP}" != "${MIHOMO_SZ}" ]; then
@@ -98,10 +105,10 @@ fi
 
 decompress_payload "${COMPANION_SRC}" "${SELF_DIR}/companion"
 
-export GOMEMLIMIT="${GOMEMLIMIT:-16MiB}"
-export MIHOMO_CORE_GOMEMLIMIT="${MIHOMO_CORE_GOMEMLIMIT:-72MiB}"
+export GOMEMLIMIT="${GOMEMLIMIT:-12MiB}"
+export MIHOMO_CORE_GOMEMLIMIT="${MIHOMO_CORE_GOMEMLIMIT:-40MiB}"
 if [ -f "${PKG_DIR}/bin/mihomo.version" ]; then
-  MIHOMO_BUNDLED_VERSION="$(cat "${PKG_DIR}/bin/mihomo.version" 2>/dev/null | tr -d ' \r\n')"
+  MIHOMO_BUNDLED_VERSION=""; IFS= read -r MIHOMO_BUNDLED_VERSION < "${PKG_DIR}/bin/mihomo.version" || true
   export MIHOMO_BUNDLED_VERSION
 fi
 

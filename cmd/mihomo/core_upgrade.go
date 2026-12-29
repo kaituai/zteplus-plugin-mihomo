@@ -382,7 +382,10 @@ func buildCoreDownloadSources(assetURL, customMirror string) []coreDownloadSrc {
 const minStagingBytes = 26 * 1024 * 1024
 
 func (a *App) coreStagingPath() (string, error) {
-	dir := filepath.Join(a.runDir, "cache", "core-stage")
+	dir := "/var/tmp/zteplus-mihomo-core/.stage"
+	if strings.TrimSpace(os.Getenv("MIHOMO_STAGE_DIR")) != "" {
+		dir = os.Getenv("MIHOMO_STAGE_DIR")
+	}
 	_ = os.MkdirAll(dir, 0o755)
 	if avail, err := dirFreeBytes(dir); err == nil && avail > 0 && avail < minStagingBytes {
 		return "", fmt.Errorf("临时暂存空间不足（可用 %.1f MB，需要约 26 MB 存放压缩包）", float64(avail)/1048576.0)
