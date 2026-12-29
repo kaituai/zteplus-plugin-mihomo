@@ -149,6 +149,8 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	// Also flush stale Fake-IP mappings so devices pick up real-ip vs fake-ip transitions promptly.
+	_ = a.client.FlushFakeIP(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -217,6 +219,8 @@ func (a *App) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	// Also flush stale Fake-IP mappings so devices pick up real-ip vs fake-ip transitions promptly.
+	_ = a.client.FlushFakeIP(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -368,6 +372,8 @@ func (a *App) handleSceneRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	// Also flush stale Fake-IP mappings so devices pick up real-ip vs fake-ip transitions promptly.
+	_ = a.client.FlushFakeIP(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -447,6 +453,8 @@ func (a *App) handleScenePresetSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	// Also flush stale Fake-IP mappings so devices pick up real-ip vs fake-ip transitions promptly.
+	_ = a.client.FlushFakeIP(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -500,5 +508,7 @@ func (a *App) handleDevicePoliciesSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	// Also flush stale Fake-IP mappings so devices pick up real-ip vs fake-ip transitions promptly.
+	_ = a.client.FlushFakeIP(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

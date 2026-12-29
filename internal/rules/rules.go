@@ -148,6 +148,8 @@ type CompileOutput struct {
 	ProxySrcCIDRs  []string
 	DirectSrcCIDRs []string
 	RuleCount      int
+	ExemptSrcCIDRs []string // `direct` (整机直连·豁免) source CIDRs that must also bypass DNS redirect/Fake-IP
+	HasOversea     bool
 }
 
 // Compile builds mihomo rules + Fake-IP filter rules + custom iptables CIDR lists.
@@ -199,11 +201,31 @@ func Compile(s config.Settings) CompileOutput {
 
 	proxyCIDRSet := map[string]bool{}
 	directCIDRSet := map[string]bool{}
-	proxySrcSet := map[string]bool{}
-	directSrcSet := map[string]bool{}
-	var overseaDeviceRules []string
 
 	// 0) Per-device policies: `direct` (exempt) & `global` (full proxy) apply immediately after intranet locks.
+	// Track source CIDR mode per IP so changing mode replaces cleanly (no stale conflict between direct/proxy sets).
+	proxySrcSet := map[string]bool{}
+	directSrcSet := map[string]bool{}
+	srcModeOf := map[string]string{}
+	hasOversea := false
+	var overseaCIDRs []string
+	var overseaDeviceRules []string
+
+	setSrcMode := func(cidr, mode string) {
+		if srcModeOf[cidr] == "direct" && mode != "direct" {
+			delete(directSrcSet, cidr)
+		}
+		if srcModeOf[cidr] == "proxy" && mode != "proxy" {
+			delete(proxySrcSet, cidr)
+		}
+		srcModeOf[cidr] = mode
+		if mode == "direct" {
+			directSrcSet[cidr] = true
+		} else if mode == "proxy" {
+			proxySrcSet[cidr] = true
+		}
+	}
+
 	for _, dp := range s.DevicePolicies {
 		if !dp.Enabled {
 			continue
@@ -214,7 +236,8 @@ func Compile(s config.Settings) CompileOutput {
 		}
 		switch dp.Mode {
 		case config.DeviceModeDirect:
-			directSrcSet[cidr] = true
+			setSrcMode(cidr, "direct")
+			out.ExemptSrcCIDRs = append(out.ExemptSrcCIDRs, cidr)
 			out.MihomoRules = append(out.MihomoRules, "SRC-IP-CIDR,"+cidr+",DIRECT")
 			out.RuleCount++
 		case config.DeviceModeGlobal:
@@ -222,7 +245,7 @@ func Compile(s config.Settings) CompileOutput {
 			if !validTarget(tgt) || tgt == "DIRECT" || tgt == "REJECT" {
 				tgt = "PROXY"
 			}
-			proxySrcSet[cidr] = true
+			setSrcMode(cidr, "proxy")
 			out.MihomoRules = append(out.MihomoRules, "SRC-IP-CIDR,"+cidr+","+tgt)
 			out.RuleCount++
 		case config.DeviceModeOversea:
@@ -230,10 +253,26 @@ func Compile(s config.Settings) CompileOutput {
 			if !validTarget(tgt) || tgt == "DIRECT" || tgt == "REJECT" {
 				tgt = "PROXY"
 			}
-			// Redirect device TCP to 7892 so SNI override-destination defeats DNS pollution,
-			// while rule evaluation runs AFTER direct rules / rs-cn so domestic traffic stays DIRECT.
-			proxySrcSet[cidr] = true
+			hasOversea = true
+			setSrcMode(cidr, "proxy")
+			overseaCIDRs = append(overseaCIDRs, cidr)
 			overseaDeviceRules = append(overseaDeviceRules, "SRC-IP-CIDR,"+cidr+","+tgt)
+		}
+	}
+	sort.Strings(out.ExemptSrcCIDRs)
+	out.HasOversea = hasOversea
+
+	// Built-in domestic service domain direct-protection (WeChat/QQ, Alipay/Taobao, Douyin, Baidu, Bilibili, etc.).
+	// Active whenever any `oversea` device policy exists so users never hit domestic-apps-over-proxy spinning
+	// just because remote rs-cn wasn't enabled or failed to download.
+	if hasOversea && s.CoreMode != config.CoreModeDirect {
+		out.RuleProviders["cn-builtin-ipcidr"] = map[string]any{
+			"type": "inline", "behavior": "ipcidr", "payload": BuiltinChinaIPv4CIDRs(),
+		}
+		for _, dom := range BuiltinChinaDirectDomains() {
+			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+",DIRECT")
+			out.RuleCount++
+			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",real-ip")
 		}
 	}
 
@@ -254,10 +293,14 @@ func Compile(s config.Settings) CompileOutput {
 		switch {
 		case strings.HasPrefix(m, "SRC-IP-CIDR,"):
 			cidr := strings.TrimPrefix(m, "SRC-IP-CIDR,")
-			if tgt == "DIRECT" {
-				directSrcSet[cidr] = true
-			} else if tgt != "REJECT" {
-				proxySrcSet[cidr] = true
+			// Respect explicit per-device policy precedence: custom SRC-IP-CIDR rules only fill in when
+			// device policy hasn't already assigned that source IP (device policies are authoritative for devices).
+			if _, assigned := srcModeOf[cidr]; !assigned {
+				if tgt == "DIRECT" {
+					setSrcMode(cidr, "direct")
+				} else if tgt != "REJECT" {
+					setSrcMode(cidr, "proxy")
+				}
 			}
 		case strings.HasPrefix(m, "IP-CIDR"):
 			line += ",no-resolve"
@@ -328,7 +371,14 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
-	// 3b) Per-device `oversea` policies run after custom/scene/MRS rules (e.g. rs-cn DIRECT) and before MATCH.
+	// 3b) Per-device `oversea` policies: first protect pure-IP connections to China mainland IP ranges
+	// (critical for WeChat/long-connection sockets without SNI), then route remaining traffic to group.
+	if hasOversea && s.CoreMode != config.CoreModeDirect {
+		for _, cidr := range overseaCIDRs {
+			out.MihomoRules = append(out.MihomoRules, "AND,((SRC-IP-CIDR,"+cidr+"),(RULE-SET,cn-builtin-ipcidr)),DIRECT")
+			out.RuleCount++
+		}
+	}
 	for _, line := range overseaDeviceRules {
 		out.MihomoRules = append(out.MihomoRules, line)
 		out.RuleCount++

@@ -488,7 +488,7 @@ func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
 		return
 	}
 	a.fw.RejectQUIC = rejectQuic
-	if err := a.fw.Apply(ctx, comp.ProxyIPCIDRs, comp.DirectIPCIDRs, comp.ProxySrcCIDRs, comp.DirectSrcCIDRs); err != nil {
+	if err := a.fw.Apply(ctx, comp.ProxyIPCIDRs, comp.DirectIPCIDRs, comp.ProxySrcCIDRs, comp.DirectSrcCIDRs, comp.ExemptSrcCIDRs); err != nil {
 		log.Printf("iptables apply warning: %v", err)
 	}
 }
@@ -572,10 +572,22 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		}
 	}
 	extra := map[string]nodes.Proxy{}
+	// Register ALL materialized pool nodes under their canonical pool display key in top-level `proxies`.
+	// Why: subscription nodes referenced only via group `use:` live inside provider objects under their RAW names,
+	// whereas the pool UI displays unique `Key` labels (e.g. renamed on collision). Registering every pool key at
+	// top-level ensures `GET /proxies/{poolKey}/delay` always finds the exact node in tunnel.Proxies() and never 404s.
+	// (mihomo's top-level proxies map is separate from provider inner maps, so raw names never collide with Keys.)
+	reservedTopNames := map[string]bool{
+		"DIRECT": true, "REJECT": true, "GLOBAL": true, "SUB-UPDATE": true, engine.GroupSpeedBench: true,
+	}
+	for _, gs := range s.Groups {
+		reservedTopNames[gs.Name] = true
+	}
 	for name, p := range materialized {
-		if referenced[name] {
-			extra[name] = p
+		if name == "" || reservedTopNames[name] {
+			continue
 		}
+		extra[name] = p
 	}
 	opts := engine.BuildOptions{
 		ExtraProxies:   extra,

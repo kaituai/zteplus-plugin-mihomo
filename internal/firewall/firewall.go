@@ -11,8 +11,9 @@ import (
 
 // Chain names MUST start with ZTEPLUS_PLUG_ so ZTEPlus emergency rescue sweeps them automatically.
 const (
-	ChainNat   = "ZTEPLUS_PLUG_MIHOMO_IP"
-	ChainGuard = "ZTEPLUS_PLUG_MIHOMO_QUIC"
+	ChainNat    = "ZTEPLUS_PLUG_MIHOMO_IP"
+	ChainGuard  = "ZTEPLUS_PLUG_MIHOMO_QUIC"
+	ChainDNSEx  = "ZTEPLUS_PLUG_MIHOMO_DNS_EX"
 )
 
 // Private / reserved IPv4 blocks that MUST NEVER be redirected to proxy.
@@ -32,7 +33,10 @@ type Manager struct {
 }
 
 // Apply reconciles custom chains idempotently (compatible with iptables v1.4.13: no -w, no --comment).
-func (m *Manager) Apply(ctx context.Context, proxyDstCIDRs, directDstCIDRs, proxySrcCIDRs, directSrcCIDRs []string) error {
+// exemptSrcCIDRs lists `direct` (整机直连·豁免) device CIDRs whose DNS (port 53) must ALSO bypass
+// DNS redirection (ZTEPLUS_DNS_REDIR / mihomo 1058) so they receive REAL IPs instead of Fake-IP 198.18.x.x
+// (otherwise exempt devices get fake IPs from DNS while their packets bypass mihomo -> blackhole).
+func (m *Manager) Apply(ctx context.Context, proxyDstCIDRs, directDstCIDRs, proxySrcCIDRs, directSrcCIDRs, exemptSrcCIDRs []string) error {
 	m.Cleanup(ctx)
 
 	dstProxy := dedupeValidCIDRs(proxyDstCIDRs, directDstCIDRs)
@@ -40,8 +44,32 @@ func (m *Manager) Apply(ctx context.Context, proxyDstCIDRs, directDstCIDRs, prox
 	srcProxy := dedupeValidCIDRs(proxySrcCIDRs, directSrcCIDRs)
 	srcDirect := dedupeValidCIDRs(directSrcCIDRs, nil)
 
+	exDirect := dedupeValidCIDRs(exemptSrcCIDRs, nil)
 	needNat := len(dstProxy) > 0 || len(srcProxy) > 0
 	needQuic := m.RejectQUIC || len(srcProxy) > 0
+	needDNSEx := len(exDirect) > 0
+
+	if needDNSEx {
+		if _, err := m.exec(ctx, "-t", "nat", "-N", ChainDNSEx); err == nil {
+			// ACCEPT in nat PREROUTING stops traversing subsequent nat PREROUTING chains
+			// (including host ZTEPLUS_DNS_REDIR on 53 and Fake-IP redirect on 198.18/15).
+			for _, sc := range exDirect {
+				_, _ = m.exec(ctx, "-t", "nat", "-A", ChainDNSEx, "-s", sc, "-p", "udp", "--dport", "53", "-j", "ACCEPT")
+				_, _ = m.exec(ctx, "-t", "nat", "-A", ChainDNSEx, "-s", sc, "-p", "tcp", "--dport", "53", "-j", "ACCEPT")
+			}
+			// Insert at position 1 on LAN bridge (and fallback without -i if bridge insert fails) so
+			// it precedes host ZTEPLUS_DNS_REDIR rules.
+			inserted := false
+			if m.LanIface != "" {
+				if _, err := m.exec(ctx, "-t", "nat", "-I", "PREROUTING", "1", "-i", m.LanIface, "-j", ChainDNSEx); err == nil {
+					inserted = true
+				}
+			}
+			if !inserted {
+				_, _ = m.exec(ctx, "-t", "nat", "-I", "PREROUTING", "1", "-j", ChainDNSEx)
+			}
+		}
+	}
 	if !needNat && !needQuic {
 		return nil
 	}
@@ -112,6 +140,7 @@ func (m *Manager) Cleanup(ctx context.Context) {
 	type spec struct{ table, hook, chain string }
 	for _, s := range []spec{
 		{"nat", "PREROUTING", ChainNat},
+		{"nat", "PREROUTING", ChainDNSEx},
 		{"filter", "FORWARD", ChainGuard},
 	} {
 		for i := 0; i < 16; i++ {
@@ -121,6 +150,12 @@ func (m *Manager) Cleanup(ctx context.Context) {
 			}
 			args = append(args, "-j", s.chain)
 			if _, err := m.exec(cctx, args...); err != nil {
+				break
+			}
+		}
+		// Also remove non-interface-specific hook rules (fallback insertions).
+		for i := 0; i < 16; i++ {
+			if _, err := m.exec(cctx, "-t", s.table, "-D", s.hook, "-j", s.chain); err != nil {
 				break
 			}
 		}

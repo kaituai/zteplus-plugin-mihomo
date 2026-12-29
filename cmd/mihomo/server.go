@@ -578,9 +578,9 @@ func (a *App) handleGroupDelay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.mu.RUnlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(r.Context(), delayTimeoutBudget(30, 5000))
 	delays, err := a.boundedGroupDelay(ctx, req.Group, testURL, 5000)
+	cancel()
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return

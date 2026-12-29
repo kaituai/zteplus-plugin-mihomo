@@ -475,11 +475,13 @@ type Client struct {
 }
 
 func NewClient(port int, secret string) *Client {
-	tr := &http.Transport{Proxy: nil, MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second}
+	tr := &http.Transport{Proxy: nil, MaxIdleConns: 24, MaxIdleConnsPerHost: 24, IdleConnTimeout: 30 * time.Second}
+	// 90s client timeout covers large bounded-group probes (which run up to 6 concurrent per-node tests internally).
+	// Per-node context timeouts inside companion still enforce tight per-node deadlines.
 	return &Client{
 		Addr:   fmt.Sprintf("127.0.0.1:%d", port),
 		Secret: secret,
-		HTTP:   &http.Client{Transport: tr, Timeout: 12 * time.Second},
+		HTTP:   &http.Client{Transport: tr, Timeout: 90 * time.Second},
 	}
 }
 

@@ -28,6 +28,16 @@ if command -v iptables >/dev/null 2>&1; then
   done
   i=0
   while [ "$i" -lt 16 ]; do
+    iptables -t nat -D PREROUTING -i "$BRIDGE" -j ZTEPLUS_PLUG_MIHOMO_DNS_EX >/dev/null 2>&1 || break
+    i=$((i + 1))
+  done
+  i=0
+  while [ "$i" -lt 16 ]; do
+    iptables -t nat -D PREROUTING -j ZTEPLUS_PLUG_MIHOMO_DNS_EX >/dev/null 2>&1 || break
+    i=$((i + 1))
+  done
+  i=0
+  while [ "$i" -lt 16 ]; do
     iptables -t filter -D FORWARD -i "$BRIDGE" -j ZTEPLUS_PLUG_MIHOMO_QUIC >/dev/null 2>&1 || break
     i=$((i + 1))
   done
@@ -43,7 +53,7 @@ if command -v iptables >/dev/null 2>&1; then
   done
 
   for tbl in nat filter; do
-    for ch in ZTEPLUS_PLUG_MIHOMO_IP ZTEPLUS_PLUG_MIHOMO_QUIC ZTEPLUS_PLUG_MIHOMO_GUARD ZTEPLUS_PLUG_MIHOMO_MIX; do
+    for ch in ZTEPLUS_PLUG_MIHOMO_IP ZTEPLUS_PLUG_MIHOMO_DNS_EX ZTEPLUS_PLUG_MIHOMO_QUIC ZTEPLUS_PLUG_MIHOMO_GUARD ZTEPLUS_PLUG_MIHOMO_MIX; do
       iptables -t "$tbl" -F "$ch" >/dev/null 2>&1 || true
       iptables -t "$tbl" -X "$ch" >/dev/null 2>&1 || true
     done
