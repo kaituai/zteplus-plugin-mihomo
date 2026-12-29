@@ -9,7 +9,7 @@ for p in /proc/[0-9]*/cmdline; do
   [ -r "$p" ] || continue
   c=$(tr '\000' ' ' < "$p" 2>/dev/null || true)
   case "$c" in
-    */zteplus-mihomo-core/mihomo*|*/mihomo/cache/core/mihomo*|*/mihomo/core-data*mihomo*|*/mihome/core-data*mihomo*)
+    */zteplus-mihomo-core/mihomo*|*/core-bin/mihomo*|*/mihomo/cache/core/mihomo*|*/mihomo/core-data*mihomo*|*/mihome/core-data*mihomo*)
       pid="${p#/proc/}"
       pid="${pid%/cmdline}"
       if [ "$pid" != "$$" ] && [ -d "/proc/$pid" ]; then

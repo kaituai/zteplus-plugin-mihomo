@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -38,6 +39,83 @@ def xz_compress(data: bytes) -> bytes:
 
 def sha256_hex(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
+
+
+UPX_VERSION = "4.2.4"
+
+
+def ensure_upx_bin() -> str:
+    """Return path to a working UPX binary (env UPX_BIN, PATH, or cached download)."""
+    env_upx = os.environ.get("UPX_BIN", "").strip()
+    if env_upx and Path(env_upx).exists():
+        return env_upx
+    import shutil
+    which = shutil.which("upx")
+    if which:
+        return which
+
+    cache_dir = ROOT / ".cache" / "tools"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    import platform
+    system = platform.system().lower()
+    if system == "windows":
+        exe = cache_dir / "upx.exe"
+        if exe.exists():
+            return str(exe)
+        url = f"https://github.com/upx/upx/releases/download/v{UPX_VERSION}/upx-{UPX_VERSION}-win64.zip"
+        print(f"[pack] downloading UPX {UPX_VERSION} for Windows ...")
+        req = urllib.request.Request(url, headers={"User-Agent": "mihomo-pack"})
+        data = urllib.request.urlopen(req, timeout=60).read()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for name in zf.namelist():
+                if name.endswith("upx.exe"):
+                    exe.write_bytes(zf.read(name))
+                    return str(exe)
+        raise RuntimeError("upx.exe not found inside downloaded zip")
+
+    exe = cache_dir / "upx"
+    if exe.exists():
+        return str(exe)
+    url = f"https://github.com/upx/upx/releases/download/v{UPX_VERSION}/upx-{UPX_VERSION}-amd64_linux.tar.xz"
+    print(f"[pack] downloading UPX {UPX_VERSION} for Linux ...")
+    req = urllib.request.Request(url, headers={"User-Agent": "mihomo-pack"})
+    data = urllib.request.urlopen(req, timeout=60).read()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as tf:
+        for m in tf.getmembers():
+            if m.name.endswith("/upx") or m.name == "upx":
+                f = tf.extractfile(m)
+                if f:
+                    exe.write_bytes(f.read())
+                    exe.chmod(0o755)
+                    return str(exe)
+    raise RuntimeError("upx binary not found inside downloaded tarball")
+
+
+def ensure_upx_mihomo_elf(raw_elf: bytes | None = None) -> bytes:
+    cache_dir = ROOT / ".cache"
+    cache_dir.mkdir(exist_ok=True)
+    upx_cache = cache_dir / f"mihomo-linux-arm64-upx-{MIHOMO_VERSION}"
+    if upx_cache.exists():
+        b = upx_cache.read_bytes()
+        if b[:4] == b"\x7fELF" and b"UPX!" in b[:256] and len(b) < 30_000_000:
+            return b
+
+    if raw_elf is None:
+        raw_elf = ensure_mihomo_elf()
+    upx_bin = ensure_upx_bin()
+    tmp = cache_dir / f"mihomo-upx-work-{os.getpid()}"
+    tmp.write_bytes(raw_elf)
+    try:
+        subprocess.check_call([upx_bin, "--best", "--lzma", "--force", str(tmp)], timeout=300)
+        packed = tmp.read_bytes()
+        if packed[:4] != b"\x7fELF" or int.from_bytes(packed[18:20], "little") != 183:
+            raise RuntimeError("UPX output is not AArch64 ELF")
+        if not (10_000_000 < len(packed) < 30_000_000):
+            raise RuntimeError(f"unexpected UPX binary size: {len(packed)}")
+        upx_cache.write_bytes(packed)
+        return packed
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def ensure_mihomo_elf() -> bytes:
@@ -112,7 +190,7 @@ def load_or_create_seed(key_path: Path | None) -> bytes | None:
     return seed
 
 
-def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = None, skip_mihomo: bool = False) -> dict:
+def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = None, skip_mihomo: bool = False, raw_core: bool = False, upx_gz_out: Path | None = None) -> dict:
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     manifest["files"] = {}
     if skip_mihomo:
@@ -154,11 +232,17 @@ def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = N
     stage["bin/companion.xz"] = xz_compress(companion_elf)
     print(f"[pack] companion raw={len(companion_elf):,} B -> xz={len(stage['bin/companion.xz']):,} B")
 
+    # Always prepare UPX pre-packed core (14.1 MiB vs 63 MiB raw) for compact tmpfs footprint.
+    upx_elf = ensure_upx_mihomo_elf()
+    if upx_gz_out is not None:
+        upx_gz_out.parent.mkdir(parents=True, exist_ok=True)
+        upx_gz_out.write_bytes(gzip.compress(upx_elf, compresslevel=6))
+        print(f"[pack] slim bootstrap core -> {upx_gz_out} ({upx_gz_out.stat().st_size:,} bytes)")
     if not skip_mihomo:
-        mihomo_elf = ensure_mihomo_elf()
-        stage["bin/mihomo.xz"] = xz_compress(mihomo_elf)
+        core_elf = upx_elf if not raw_core else ensure_mihomo_elf()
+        stage["bin/mihomo.xz"] = xz_compress(core_elf)
         stage["bin/mihomo.version"] = (MIHOMO_VERSION + "\n").encode("utf-8")
-        print(f"[pack] mihomo    raw={len(mihomo_elf):,} B -> xz={len(stage['bin/mihomo.xz']):,} B ({MIHOMO_VERSION})")
+        print(f"[pack] mihomo    raw={len(core_elf):,} B -> xz={len(stage['bin/mihomo.xz']):,} B ({MIHOMO_VERSION}, {'raw' if raw_core else 'UPX'})")
 
     digests = {k: sha256_hex(v) for k, v in stage.items() if k != "manifest.json"}
     manifest["files"] = digests
@@ -206,9 +290,18 @@ def main() -> int:
     p.add_argument("--key", type=Path, help="optional Ed25519 private seed file (0600)")
     p.add_argument("--pub-out", type=Path, help="optional path to write publisher .pub file")
     p.add_argument("--slim", "--skip-mihomo", dest="skip_mihomo", action="store_true", help="build slim variant (~2.5 MiB) without bundled mihomo binary (downloads core on first start)")
+    p.add_argument("--raw-core", action="store_true", help="bundle uncompressed official core instead of UPX pre-packed (~14 MiB) core")
+    p.add_argument("--upx-gz-out", type=Path, help="also write UPX-compressed core .gz used by slim bootstrap download")
     args = p.parse_args()
     ensure_xz_tools()
-    build(args.out.resolve(), args.key.resolve() if args.key else None, args.pub_out.resolve() if args.pub_out else None, args.skip_mihomo)
+    build(
+        args.out.resolve(),
+        args.key.resolve() if args.key else None,
+        args.pub_out.resolve() if args.pub_out else None,
+        args.skip_mihomo,
+        args.raw_core,
+        args.upx_gz_out.resolve() if args.upx_gz_out else None,
+    )
     return 0
 
 

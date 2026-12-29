@@ -61,6 +61,11 @@ type App struct {
 	mihomoCmd     *exec.Cmd
 	mihomoMu      sync.Mutex
 	coreSwapMu    sync.Mutex
+	supOnce       sync.Once
+	rootCtx       context.Context
+	standbyMu     sync.Mutex
+	standby       *standbyHolder
+	wakeCh        chan struct{}
 	applyMu       sync.Mutex
 	plannedReload atomic.Bool
 
@@ -118,16 +123,18 @@ func main() {
 		lanBridge:      getenv("RPKG_LAN_BRIDGE", "br0"),
 		bundledCoreVer: getenv("MIHOMO_BUNDLED_VERSION", ""),
 		settings:       s,
-		mihomoPath:     getenv("MIHOMO_BIN", filepath.Join(runDir, "mihomo")),
+		mihomoPath:     getenv("MIHOMO_BIN", filepath.Join(runDir, "core-bin", "mihomo")),
 	}
 	a.client = engine.NewClient(a.ctlPort, a.secret)
 	a.fw = &firewall.Manager{LanIface: a.lanBridge, RedirPort: a.redirPort}
 	a.notify = NewNotifier()
 	a.logBuf = NewLogBuffer(400)
 	a.connRates = newRateTracker()
+	a.wakeCh = make(chan struct{}, 1)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	a.rootCtx = ctx
 
 	if err := os.MkdirAll(a.dataDir, 0o755); err != nil {
 		log.Fatalf("mkdir data dir: %v", err)
@@ -161,9 +168,26 @@ func main() {
 		coreMissing = true
 	}
 	if coreMissing && bootstrapTarget != "" {
-		log.Printf("mihomo core not yet present (slim package mode), will download to %s in background", bootstrapTarget)
+		log.Printf("mihomo core not yet present (slim package mode), binding standby readiness ports and downloading to %s in background", bootstrapTarget)
+		// Bind standby TCP/DNS sockets immediately so ZTEPlus 30s port readiness probe passes within 1s.
+		a.standbyMu.Lock()
+		if a.standby == nil {
+			a.standby = startStandbyListeners(a.redirPort, a.dnsPort, a.lanIP)
+		}
+		a.standbyMu.Unlock()
+		go func() {
+			<-ctx.Done()
+			a.stopStandbyListeners()
+		}()
 	} else {
-		go a.superviseMihomo(ctx)
+		// Even for full bundle (UPX binary self-extracts in ~5s), hold readiness sockets until core binds,
+		// and stop them cleanly right before mihomo exec.
+		a.standbyMu.Lock()
+		if a.standby == nil {
+			a.standby = startStandbyListeners(a.redirPort, a.dnsPort, a.lanIP)
+		}
+		a.standbyMu.Unlock()
+		a.startSupervisor()
 	}
 	go a.runSubscriptionScheduler(ctx)
 	go a.runMainNodeMonitor(ctx)
@@ -186,6 +210,11 @@ func main() {
 	if coreMissing && bootstrapTarget != "" {
 		go a.bootstrapCoreOnDemand(ctx, bootstrapTarget)
 	}
+
+	go func() {
+		<-ctx.Done()
+		a.stopStandbyListeners()
+	}()
 
 	log.Printf("companion web UI listening on 127.0.0.1:%d (LAN_IP=%s BR=%s), mihomo dns=127.0.0.1:%d redir=%d",
 		a.webPort, a.lanIP, a.lanBridge, a.dnsPort, a.redirPort)
@@ -236,6 +265,10 @@ func (a *App) setMihomoPath(p string) {
 
 func (a *App) requestFastCoreRestart() {
 	a.plannedReload.Store(true)
+	select {
+	case a.wakeCh <- struct{}{}:
+	default:
+	}
 	a.mihomoMu.Lock()
 	cmd := a.mihomoCmd
 	a.mihomoMu.Unlock()
@@ -263,12 +296,38 @@ func (a *App) stopCoreAndWait() {
 	}
 }
 
+func (a *App) stopStandbyListeners() {
+	a.standbyMu.Lock()
+	s := a.standby
+	a.standby = nil
+	a.standbyMu.Unlock()
+	if s != nil {
+		s.Stop()
+	}
+}
+
+// startSupervisor launches the single mihomo supervisor loop at most once per process lifetime.
+func (a *App) startSupervisor() {
+	a.supOnce.Do(func() {
+		ctx := a.rootCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		go a.superviseMihomo(ctx)
+	})
+	select {
+	case a.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (a *App) superviseMihomo(ctx context.Context) {
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
 		// Wait if a core binary swap is currently replacing the ELF on tmpfs.
 		a.coreSwapMu.Lock()
 		a.coreSwapMu.Unlock()
+		a.stopStandbyListeners()
 
 		_ = os.MkdirAll(filepath.Join(a.runDir, "core-data", "providers"), 0o755)
 		_ = os.MkdirAll(filepath.Join(a.runDir, "core-data", "rule-providers"), 0o755)
@@ -288,11 +347,22 @@ func (a *App) superviseMihomo(ctx context.Context) {
 
 		startedAt := time.Now()
 		if err := cmd.Start(); err != nil {
+			if a.plannedReload.Swap(false) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(300 * time.Millisecond):
+				case <-a.wakeCh:
+				}
+				continue
+			}
 			log.Printf("start mihomo failed: %v (retry in %s)", err, backoff)
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(backoff):
+			case <-a.wakeCh:
+				backoff = 2 * time.Second
 			}
 			if backoff < 20*time.Second {
 				backoff *= 2

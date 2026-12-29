@@ -604,6 +604,11 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 	}
 	a.coreSwapMu.Unlock()
 
+	// Ensure supervisor is running and wakes immediately to launch the newly unpacked binary
+	// (covers slim-package bootstrap failures where core was absent at process start).
+	a.startSupervisor()
+	a.requestFastCoreRestart()
+
 	upgState.mu.Lock()
 	upgState.Stage = "restarting"
 	upgState.Message = "正在启动新内核并验证版本号…"

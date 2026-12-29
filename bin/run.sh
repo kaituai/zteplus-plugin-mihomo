@@ -2,7 +2,7 @@
 set -eu
 
 # ZTEPlus RPKG v1 entry script for mihomo (supports both full bundled and slim auto-bootstrap packages).
-# Pure POSIX shell builtins + clean separation between core ELF (/var/tmp tmpfs) and host runtime dir.
+# Pure POSIX shell builtins + clean separation between core ELF (${RPKG_RUNTIME_DIR}/core-bin) and host runtime dir.
 
 SCRIPT_DIR="${0%/*}"
 if [ "${SCRIPT_DIR}" = "$0" ]; then SCRIPT_DIR="."; fi
@@ -19,7 +19,9 @@ avail_kb() {
 }
 
 SELF_DIR="${RUN_DIR}/self"
-CORE_DIR="/var/tmp/zteplus-mihomo-core"
+# Use ${RPKG_RUNTIME_DIR}/core-bin (dedicated 96 MiB tmpfs mount) instead of /var/tmp (often only ~25-50 MiB free on ZTE stock tmpfs).
+CORE_DIR="${RUN_DIR}/core-bin"
+# Keep legacy tmpfs core dir for downgrade fallback; only remove on clean uninstall if space tight.
 
 mkdir -p "${DATA_DIR}" "${RUN_DIR}/core-data" "${SELF_DIR}" "${CORE_DIR}" 2>/dev/null || true
 rm -rf "/tmp/zteplus-mihome-self" /var/tmp/zteplus-mihome-core 2>/dev/null || true
@@ -29,7 +31,7 @@ for p in /proc/[0-9]*/cmdline; do
   [ -r "$p" ] || continue
   c=$(tr '\000' ' ' < "$p" 2>/dev/null || true)
   case "$c" in
-    */mihomo-core*|*/mihome-core*)
+    */mihomo-core*|*/mihome-core*|*/core-bin/mihomo*)
       pid="${p#/proc/}"; pid="${pid%/cmdline}"
       if [ "${pid}" != "$$" ] && [ -d "/proc/${pid}" ]; then
         kill -KILL "${pid}" 2>/dev/null || true
@@ -74,8 +76,9 @@ decompress_payload() {
   mv -f "${stamp}.tmp.$$" "$stamp"
 }
 
+export MIHOMO_BIN="${CORE_DIR}/mihomo"
 if [ -f "${MIHOMO_SRC}" ]; then
-  # Full package: decompress bundled mihomo core immediately (offline ready).
+  # Full package: decompress bundled (UPX pre-packed, ~14 MiB) mihomo core immediately (offline ready).
   MIHOMO_SZ="$(wc -c < "${MIHOMO_SRC}" 2>/dev/null | tr -d ' ' || echo 0)"
   CUR_STAMP=""
   [ -f "${CORE_DIR}/mihomo.stamp" ] && IFS= read -r CUR_STAMP < "${CORE_DIR}/mihomo.stamp" || true
@@ -83,12 +86,14 @@ if [ -f "${MIHOMO_SRC}" ]; then
     rm -f "${CORE_DIR}/mihomo" "${CORE_DIR}/mihomo.stamp" 2>/dev/null || true
   fi
   decompress_payload "${MIHOMO_SRC}" "${CORE_DIR}/mihomo"
-  export MIHOMO_BIN="${CORE_DIR}/mihomo"
   unset MIHOMO_BOOTSTRAP_CORE 2>/dev/null || true
 else
-  # Slim package: reuse core already in tmpfs if present, otherwise companion downloads it in background.
-  export MIHOMO_BIN="${CORE_DIR}/mihomo"
+  # Slim package: reuse core already in core-bin if present, otherwise companion downloads UPX core in background.
+  # run.sh unsets MIHOMO_BIN override only when core already present so companion can track target path consistently.
   export MIHOMO_BOOTSTRAP_CORE="${CORE_DIR}/mihomo"
+  if [ -x "${CORE_DIR}/mihomo" ] && [ -s "${CORE_DIR}/mihomo" ]; then
+    unset MIHOMO_BOOTSTRAP_CORE 2>/dev/null || true
+  fi
 fi
 
 decompress_payload "${COMPANION_SRC}" "${SELF_DIR}/companion"
