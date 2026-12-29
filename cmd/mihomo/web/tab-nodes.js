@@ -7,16 +7,46 @@
   var state = MH.state;
 
   var poolChecked = {};
-  var PROTO_NAMES_ZH = {
-    VLESS: 'VLESS', VMESS: 'VMess', SS: 'Shadowsocks', SSR: 'SSR',
-    TROJAN: 'Trojan', HYSTERIA: 'Hysteria', HYSTERIA2: 'Hy2', HY2: 'Hy2',
-    TUIC: 'TUIC', ANYTLS: 'AnyTLS', MIERU: 'Mieru', SNELL: 'Snell',
-    SSH: 'SSH', WIREGUARD: 'WG', SHADOWQUIC: 'ShadowQUIC', TRUSTTUNNEL: 'TrustTunnel',
-    SOCKS5: 'SOCKS5', HTTP: 'HTTP'
-  };
+  // Full supported outbound protocol catalog (canonical key -> display label & aliases).
+  var ALL_PROTO_CATALOG = [
+    { key: 'VLESS', label: 'VLESS', aliases: ['VLESS'] },
+    { key: 'VMESS', label: 'VMess', aliases: ['VMess'] },
+    { key: 'SS', label: 'Shadowsocks (SS)', aliases: ['SS', 'Shadowsocks'] },
+    { key: 'SSR', label: 'ShadowsocksR (SSR)', aliases: ['SSR'] },
+    { key: 'TROJAN', label: 'Trojan', aliases: ['Trojan'] },
+    { key: 'HYSTERIA2', label: 'Hysteria2 (Hy2)', aliases: ['HYSTERIA2', 'HY2'] },
+    { key: 'HYSTERIA', label: 'Hysteria (Hy1)', aliases: ['HYSTERIA', 'HY1'] },
+    { key: 'TUIC', label: 'TUIC', aliases: ['TUIC'] },
+    { key: 'ANYTLS', label: 'AnyTLS', aliases: ['ANYTLS'] },
+    { key: 'WIREGUARD', label: 'WireGuard (WG)', aliases: ['WIREGUARD', 'WG', 'AMNEZIAWG', 'AMNEZIAWG2', 'AWG'] },
+    { key: 'SOCKS5', label: 'SOCKS5 / SOCKS', aliases: ['SOCKS5', 'SOCKS'] },
+    { key: 'HTTP', label: 'HTTP / HTTPS', aliases: ['HTTP', 'HTTPS'] },
+    { key: 'TROJAN-GO', label: 'Trojan-Go', aliases: ['TROJAN-GO'] },
+    { key: 'MIERU', label: 'Mieru', aliases: ['MIERU'] },
+    { key: 'SNELL', label: 'Snell', aliases: ['SNELL'] },
+    { key: 'SSH', label: 'SSH', aliases: ['SSH'] },
+    { key: 'SHADOWQUIC', label: 'ShadowQUIC', aliases: ['SHADOWQUIC'] },
+    { key: 'TRUSTTUNNEL', label: 'TrustTunnel', aliases: ['TRUSTTUNNEL'] },
+    { key: 'MASQUE', label: 'MASQUE', aliases: ['MASQUE'] },
+    { key: 'H2-CONNECT', label: 'H2-Connect', aliases: ['H2-CONNECT'] },
+    { key: 'SOCKS4', label: 'SOCKS4', aliases: ['SOCKS4'] }
+  ];
+  var PROTO_NAMES_ZH = {};
+  var PROTO_ALIAS_MAP = {};
+  ALL_PROTO_CATALOG.forEach(function (p) {
+    p.aliases.forEach(function (al) { PROTO_ALIAS_MAP[al] = p.key; });
+    PROTO_NAMES_ZH[p.key] = p.label;
+    p.aliases.forEach(function (al) { PROTO_NAMES_ZH[al] = p.label; });
+  });
+  PROTO_NAMES_ZH['Hysteria'] = 'Hysteria (Hy1)';
+
+  function canonicalProto(raw) {
+    var up = String(raw || '').trim().toUpperCase();
+    return PROTO_ALIAS_MAP[up] || up || 'PROXY';
+  }
   function protoLabel(raw) {
-    var up = String(raw || 'PROXY').toUpperCase();
-    return PROTO_NAMES_ZH[up] || up;
+    var key = canonicalProto(raw);
+    return PROTO_NAMES_ZH[key] || String(raw || '').toUpperCase();
   }
 
   function getDelayFor(name) {
@@ -40,7 +70,8 @@
     var cur = sel.value || 'all';
     var srcs = [];
     var labelMap = {};
-    var protos = [];
+    var protoCounts = {};
+    var extraProtos = [];
 
     state.poolItems.forEach(function (it) {
       var key = it.source_type + '|' + (it.source_id || it.source_name);
@@ -48,8 +79,10 @@
         srcs.push(key);
         labelMap[key] = it.source_type === 'manual' ? '手动节点' : ('【' + (it.tag || it.source_name) + '】' + it.source_name);
       }
-      var proto = (it.type || '').toUpperCase();
-      if (proto && protos.indexOf(proto) < 0) protos.push(proto);
+      var cp = canonicalProto(it.type);
+      protoCounts[cp] = (protoCounts[cp] || 0) + 1;
+      var known = ALL_PROTO_CATALOG.some(function (p) { return p.key === cp; });
+      if (!known && extraProtos.indexOf(cp) < 0) extraProtos.push(cp);
     });
 
     var html = '<option value="all">全部来源 / 标签 (' + state.poolItems.length + ')</option>';
@@ -59,14 +92,28 @@
     sel.innerHTML = html;
     sel.value = (cur === 'all' || srcs.indexOf(cur) >= 0) ? cur : 'all';
 
+    // Protocol dropdown: show the full supported protocol catalog (with current pool counts),
+    // present-in-pool protocols listed first so common ones are easy to pick, followed by all others.
     var psel = $('poolProtoFilter');
-    var pcur = psel.value || 'all';
-    var phtml = '<option value="all">全部协议</option>';
-    protos.sort().forEach(function (pr) {
-      phtml += '<option value="' + esc(pr) + '">' + esc(pr) + '</option>';
+    var pcur = canonicalProto(psel.value || 'all');
+    if (!psel.value || psel.value === 'all') pcur = 'all';
+    var presentList = ALL_PROTO_CATALOG.filter(function (p) { return protoCounts[p.key] > 0; });
+    var restList = ALL_PROTO_CATALOG.filter(function (p) { return !protoCounts[p.key]; });
+    var phtml = '<option value="all">全部协议 (' + state.poolItems.length + ')</option>';
+    presentList.forEach(function (p) {
+      phtml += '<option value="' + esc(p.key) + '">' + esc(p.label + ' (' + protoCounts[p.key] + ')') + '</option>';
+    });
+    if (presentList.length && (restList.length || extraProtos.length)) {
+    }
+    restList.forEach(function (p) {
+      phtml += '<option value="' + esc(p.key) + '">' + esc(p.label) + '</option>';
+    });
+    extraProtos.sort().forEach(function (ep) {
+      phtml += '<option value="' + esc(ep) + '">' + esc(ep + ' (' + (protoCounts[ep] || 0) + ')') + '</option>';
     });
     psel.innerHTML = phtml;
-    psel.value = (pcur === 'all' || protos.indexOf(pcur) >= 0) ? pcur : 'all';
+    var validVals = ['all'].concat(ALL_PROTO_CATALOG.map(function (p) { return p.key; })).concat(extraProtos);
+    psel.value = validVals.indexOf(pcur) >= 0 ? pcur : 'all';
 
     var bsel = $('poolBatchGroup');
     var bcur = bsel.value || 'PROXY';
@@ -85,7 +132,7 @@
     var list = state.poolItems.filter(function (it) {
       var key = it.source_type + '|' + (it.source_id || it.source_name);
       if (f !== 'all' && f !== key) return false;
-      if (pf !== 'all' && String(it.type || '').toUpperCase() !== pf) return false;
+      if (pf !== 'all' && canonicalProto(it.type) !== pf) return false;
       if (q) {
         var hay = (it.name + ' ' + it.server + ' ' + it.type + ' ' + (it.tag || '') + ' ' + (it.source_name || '')).toLowerCase();
         if (hay.indexOf(q) < 0) return false;

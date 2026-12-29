@@ -53,15 +53,8 @@
     var pagerEl = $(pagerSel);
     if (!listEl) return;
 
-    var shown;
-    if (v.collapsed) {
-      shown = rows.slice(0, HEAD_COUNT);
-    } else {
-      var pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-      if (v.page > pages - 1) v.page = pages - 1;
-      if (v.page < 0) v.page = 0;
-      shown = rows.slice(v.page * PAGE_SIZE, v.page * PAGE_SIZE + PAGE_SIZE);
-    }
+    // 展开时一次性显示全部条目（不再分页），折叠时仅显示前 HEAD_COUNT 条
+    var shown = v.collapsed ? rows.slice(0, HEAD_COUNT) : rows;
 
     listEl.innerHTML = shown.map(function (r) { return r.html; }).join('') ||
       '<div class="empty">' + (emptyHtml || '暂无内容') + '</div>';
@@ -72,24 +65,15 @@
       return;
     }
 
+    var chevronDownSVG = '<svg class="expand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+    var chevronUpSVG = '<svg class="expand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg>';
+
     if (v.collapsed) {
-      pagerEl.innerHTML = '<button type="button" class="expand-btn" data-act="expand">' +
-        '<span class="expand-icon">⌄</span>展开其余 ' + (rows.length - HEAD_COUNT) + ' 项（共 ' + rows.length + ' 项）</button>';
+      pagerEl.innerHTML = '<button type="button" class="expand-btn" data-act="expand" title="展开显示全部条目">' +
+        chevronDownSVG + '<span class="expand-label">展开其余 ' + (rows.length - HEAD_COUNT) + ' 项（共 ' + rows.length + ' 项）</span></button>';
     } else {
-      var np = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-      var nav = '';
-      if (np > 1) {
-        nav = '<span class="pager-info">第 ' + (v.page + 1) + ' / ' + np + ' 页 · 共 ' + rows.length + ' 项</span>' +
-          '<span class="pager-nav">' +
-          '<button type="button" class="pg-btn" data-act="page" data-page="' + (v.page - 1) + '" ' + (v.page === 0 ? 'disabled' : '') + '>‹</button>' +
-          pageNumbers(v.page, np) +
-          '<button type="button" class="pg-btn" data-act="page" data-page="' + (v.page + 1) + '" ' + (v.page >= np - 1 ? 'disabled' : '') + '>›</button>' +
-          '</span>';
-      } else {
-        nav = '<span class="pager-info">共 ' + rows.length + ' 项</span>';
-      }
-      nav += '<button type="button" class="pg-btn ghost" data-act="collapse">收起 ⌃</button>';
-      pagerEl.innerHTML = nav;
+      pagerEl.innerHTML = '<button type="button" class="expand-btn collapse-btn" data-act="collapse" title="收起列表，仅显示前 ' + HEAD_COUNT + ' 项">' +
+        chevronUpSVG + '<span class="expand-label">收起列表（仅显示前 ' + HEAD_COUNT + ' 项，共 ' + rows.length + ' 项）</span></button>';
     }
 
     Array.prototype.forEach.call(pagerEl.querySelectorAll('[data-act]'), function (b) {
@@ -97,25 +81,9 @@
         var act = b.getAttribute('data-act');
         if (act === 'expand') { v.collapsed = false; v.page = 0; }
         else if (act === 'collapse') { v.collapsed = true; v.page = 0; }
-        else if (act === 'page') { v.page = Number(b.getAttribute('data-page')); }
         rerender();
       };
     });
-  }
-
-  function pageNumbers(cur, pages) {
-    var keep = {};
-    [0, 1, cur - 1, cur, cur + 1, pages - 2, pages - 1].forEach(function (n) {
-      if (n >= 0 && n < pages) keep[n] = 1;
-    });
-    var keys = Object.keys(keep).map(Number).sort(function (a, b) { return a - b; });
-    var out = '', prev = -2;
-    keys.forEach(function (n) {
-      if (n - prev > 1) out += '<span class="pg-gap">…</span>';
-      out += '<button type="button" class="pg-num' + (n === cur ? ' on' : '') + '" data-act="page" data-page="' + n + '">' + (n + 1) + '</button>';
-      prev = n;
-    });
-    return out;
   }
 
   // 折叠/翻页只重绘，不重新请求后端
@@ -131,40 +99,65 @@
   function targetPill(kind, idx, target) {
     var label = MH.targetLabel(target || 'DIRECT');
     var cls = target === 'DIRECT' ? 'direct' : (target === 'REJECT' ? 'reject' : 'proxy');
-    return '<button type="button" class="target-pill ' + cls + '" data-tpk="' + kind + '" data-tpi="' + idx + '" title="点击修改走向">' +
-      '<span class="tp-dot"></span><span class="tp-text">' + esc(label) + '</span><span class="tp-caret">⌄</span></button>';
+    var caretSvg = '<svg class="tp-caret-svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+    return '<button type="button" class="target-pill ' + cls + '" data-tpk="' + kind + '" data-tpi="' + idx + '" title="点击修改流量走向">' +
+      '<span class="tp-dot"></span><span class="tp-text">' + esc(label) + '</span><span class="tp-caret">' + caretSvg + '</span></button>';
   }
 
   function openTargetPicker(kind, idx) {
     var current = '';
-    if (kind === 'rule') current = (state.rules[idx] || {}).target;
-    else if (kind === 'scene') current = (state.sceneRules[idx] || {}).target;
-    else if (kind === 'rp') current = (state.ruleProviders[idx] || {}).target;
-    else if (kind === 'device') current = (state.devicePolicies[idx] || {}).target;
+    var subjectName = '';
+    if (kind === 'rule') {
+      current = (state.rules[idx] || {}).target;
+      subjectName = (state.rules[idx] || {}).value || '';
+    } else if (kind === 'scene') {
+      current = (state.sceneRules[idx] || {}).target;
+      subjectName = (state.sceneRules[idx] || {}).name || '';
+    } else if (kind === 'rp') {
+      current = (state.ruleProviders[idx] || {}).target;
+      subjectName = (state.ruleProviders[idx] || {}).name || '';
+    } else if (kind === 'device') {
+      current = (state.devicePolicies[idx] || {}).target;
+      subjectName = (state.devicePolicies[idx] || {}).name || (state.devicePolicies[idx] || {}).ip || '';
+    }
 
-    var opts = [{ v: 'DIRECT', label: '直连（DIRECT）', desc: '不走代理，保留原厂硬件加速', cls: 'direct' }];
-    (state.groupNames || []).forEach(function (g) {
-      opts.push({ v: g, label: g, desc: '走该代理分组出口', cls: 'proxy' });
+    var specialOpts = [
+      { v: 'DIRECT', label: '直连（DIRECT）', desc: '不走代理，保留原厂 FFE 硬件加速', cls: 'direct', tag: '直连' },
+      { v: 'REJECT', label: '拦截（REJECT）', desc: '直接阻断该请求，不消耗任何带宽', cls: 'reject', tag: '拦截' }
+    ];
+    var groupOpts = (state.groupNames || []).map(function (g) {
+      return { v: g, label: g, desc: '走「' + g + '」代理分组出口', cls: 'proxy', tag: '代理分组' };
     });
-    opts.push({ v: 'REJECT', label: '拦截（REJECT）', desc: '直接阻断该请求', cls: 'reject' });
 
-    var html = '';
-    opts.forEach(function (o) {
-      html += '<button type="button" class="tp-item ' + o.cls + (o.v === current ? ' on' : '') + '" data-tv="' + esc(o.v) + '">' +
-        '<span class="tp-item-label">' + esc(o.label) + '</span>' +
-        '<span class="tp-item-desc">' + esc(o.desc) + '</span>' +
-        (o.v === current ? '<span class="tp-check">✓</span>' : '') +
+    function renderCards(list) {
+      return list.map(function (o) {
+        var isOn = (o.v === current) || (!current && o.v === 'DIRECT');
+        return '<button type="button" class="tp-card ' + o.cls + (isOn ? ' on' : '') + '" data-tv="' + esc(o.v) + '">' +
+          '<span class="tp-card-dot"></span>' +
+          '<span class="tp-card-body">' +
+            '<span class="tp-card-title">' + esc(o.label) + '</span>' +
+            '<span class="tp-card-sub">' + esc(o.desc) + '</span>' +
+          '</span>' +
+          (isOn ? '<span class="tp-card-check">当前</span>' : '<span class="tp-card-arrow">→</span>') +
         '</button>';
-    });
+      }).join('');
+    }
+
+    var html =
+      (subjectName ? '<div class="tp-subject">当前规则：<b>' + esc(subjectName) + '</b>（当前走向：' + esc(MH.targetLabel(current || 'DIRECT')) + '）</div>' : '') +
+      '<div class="tp-section"><div class="tp-section-title">直连与拦截策略</div><div class="tp-card-list">' + renderCards(specialOpts) + '</div></div>' +
+      '<div class="tp-section"><div class="tp-section-title">代理分组（共 ' + groupOpts.length + ' 个）</div><div class="tp-card-grid">' + renderCards(groupOpts) + '</div></div>';
+
     $('tpList').innerHTML = html;
-    Array.prototype.forEach.call($('tpList').querySelectorAll('[data-tv]'), function (b) {
+    var dlgDoc = ($('tpList').ownerDocument || document);
+    Array.prototype.forEach.call(dlgDoc.querySelectorAll('#tpList [data-tv]'), function (b) {
       b.onclick = function () {
         var val = b.getAttribute('data-tv');
         MH.closeHostModal('targetPickerModal');
         applyTarget(kind, idx, val);
       };
     });
-    MH.openHostModal('targetPickerModal', '选择流量走向', false);
+    MH.openHostModal('targetPickerModal', '选择流量走向', true);
   }
 
   function applyTarget(kind, idx, val) {
@@ -671,12 +664,16 @@
     var idx = Number($('svIndex').value);
     var sc = state.sceneRules[idx];
     if (!sc) return;
-    var doms = (sc.domains || []).filter(function (dd) {
+    var allDoms = sc.domains || [];
+    var doms = allDoms.filter(function (dd) {
       return !q || String(dd).toLowerCase().indexOf(q) >= 0;
     });
-    $('svList').innerHTML = doms.length
-      ? doms.map(function (dd) { return '<span class="dom-chip mono">' + esc(dd) + '</span>'; }).join('')
-      : '<div class="empty">没有匹配的域名</div>';
+    var cntEl = $('svCountText');
+    if (cntEl) cntEl.textContent = q ? ('筛选出 ' + doms.length + ' / ' + allDoms.length + ' 个域名') : ('共 ' + allDoms.length + ' 个域名（全部列出）');
+    var html = doms.map(function (dd, k) {
+      return '<div class="sv-dom-row"><span class="sv-dom-idx">' + (k + 1) + '</span><code class="sv-dom-name">' + esc(dd) + '</code></div>';
+    }).join('');
+    $('svList').innerHTML = html || '<div class="sv-dom-empty">没有匹配的域名</div>';
   }
 
   function saveSceneRules(msg) {

@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=76">
+  <link rel="stylesheet" href="style.css?v=77">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=76" defer></script>
-  <script src="modal.js?v=76" defer></script>
-  <script src="tab-conns.js?v=76" defer></script>
-  <script src="tab-groups.js?v=76" defer></script>
-  <script src="tab-nodes.js?v=76" defer></script>
-  <script src="tab-rules.js?v=76" defer></script>
-  <script src="tab-alert.js?v=76" defer></script>
-  <script src="tab-settings.js?v=76" defer></script>
-  <script src="tab-backup.js?v=76" defer></script>
-  <script src="tab-tools.js?v=76" defer></script>
-  <script src="app.js?v=76" defer></script>
+  <script src="core.js?v=77" defer></script>
+  <script src="modal.js?v=77" defer></script>
+  <script src="tab-conns.js?v=77" defer></script>
+  <script src="tab-groups.js?v=77" defer></script>
+  <script src="tab-nodes.js?v=77" defer></script>
+  <script src="tab-rules.js?v=77" defer></script>
+  <script src="tab-alert.js?v=77" defer></script>
+  <script src="tab-settings.js?v=77" defer></script>
+  <script src="tab-backup.js?v=77" defer></script>
+  <script src="tab-tools.js?v=77" defer></script>
+  <script src="app.js?v=77" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -213,18 +213,18 @@
           </div>
         </div>
 
-        <div class="toolbar-row mb12">
-          <select id="poolSourceFilter" data-mini="1" style="width:155px">
+        <div class="toolbar-row pool-filter-bar mb12">
+          <select id="poolSourceFilter" data-mini="1" style="width:176px">
             <option value="all">全部来源</option>
           </select>
-          <select id="poolProtoFilter" data-mini="1" style="width:110px">
+          <select id="poolProtoFilter" data-mini="1" style="width:162px">
             <option value="all">全部协议</option>
           </select>
-          <select id="poolSortBy" data-mini="1" style="width:112px">
+          <select id="poolSortBy" data-mini="1" style="width:116px">
             <option value="name">按名称</option>
             <option value="delay">按延迟</option>
           </select>
-          <input id="poolSearch" class="grow" placeholder="搜索节点名、标签或地址">
+          <input id="poolSearch" class="grow pool-search-input" placeholder="搜索节点名、标签或地址">
         </div>
 
         <div class="inset batch-bar mb12">
@@ -234,7 +234,7 @@
           </label>
           <div class="batch-bar-right">
             <select id="poolBatchGroup" data-mini="1" style="width:136px"></select>
-            <input id="poolBatchNewGroup" placeholder="或新分组名">
+            <input id="poolBatchNewGroup" placeholder="或新分组名" maxlength="32">
             <button type="button" class="btn primary" id="btnPoolBatchAdd">加入分组</button>
             <button type="button" class="btn" id="btnPoolBatchRemove">移出分组</button>
           </div>
@@ -726,9 +726,9 @@
   <!-- 1. 订阅源列表弹窗 -->
   <div id="src-subListModal" style="display:none">
     <div>
-      <div class="row wrap between mb12" style="gap:10px">
-      <span class="mini-muted">支持 mihomo 全协议订阅源（Clash / Clash.Meta YAML 原生保留全部协议字段，Base64 与分享链接列表同样支持 VLESS、VMess、SS、SSR、Trojan、Hy1/Hy2、TUIC、AnyTLS、Mieru、Snell、SSH、WireGuard 等）。</span>
-        <button type="button" class="btn primary" id="btnAddSubFromList">+ 添加订阅源</button>
+      <div class="sub-list-head mb12">
+        <span class="mini-muted sub-list-desc">支持 mihomo 全协议订阅源（Clash / Clash.Meta YAML 原生保留全部协议字段，Base64 与分享链接列表同样支持 VLESS、VMess、SS、SSR、Trojan、Hy1/Hy2、TUIC、AnyTLS、Mieru、Snell、SSH、WireGuard 等）。</span>
+        <button type="button" class="btn primary sub-list-add-btn" id="btnAddSubFromList">+ 添加订阅源</button>
       </div>
       <div id="subCardsGrid" class="sub-grid-2" style="margin-bottom:6px">
         <div class="empty">加载订阅源中…</div>
@@ -1207,10 +1207,11 @@
       <input type="hidden" id="svIndex" value="-1">
       <div id="svSummary" class="rv-summary"></div>
       <div class="rv-toolbar">
-        <input id="svSearch" class="grow" placeholder="搜索该场景包含的域名">
+        <input id="svSearch" placeholder="搜索该场景包含的域名">
         <button type="button" class="btn ghost" id="svBtnCopy">复制全部域名</button>
       </div>
-      <div id="svList" class="dom-cloud"></div>
+      <div class="sv-count-bar" id="svCountText"></div>
+      <div id="svList" class="sv-dom-list"></div>
       <div class="actions between mt12">
         <div class="row wrap" style="gap:8px">
           <button type="button" class="btn" id="svBtnEdit">编辑场景与域名</button>

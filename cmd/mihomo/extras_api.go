@@ -18,7 +18,7 @@ import (
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/rules"
 )
 
-const buildID = "1.4.0-r76"
+const buildID = "1.4.1-r77"
 
 // ---- Chain Proxies (dialer-proxy virtual nodes) ----
 
