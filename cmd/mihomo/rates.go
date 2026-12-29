@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -73,6 +74,8 @@ func (rt *rateTracker) compute(raw json.RawMessage) connRateResult {
 				}
 			}
 		}
+		dRate = math.Round(dRate)
+		uRate = math.Round(uRate)
 		p := nextConn[c.ID]
 		p.dRate, p.uRate = dRate, uRate
 		nextConn[c.ID] = p
@@ -102,6 +105,8 @@ func (rt *rateTracker) compute(raw json.RawMessage) connRateResult {
 				}
 			}
 		}
+		dRate = math.Round(dRate)
+		uRate = math.Round(uRate)
 		nextDev[sip] = rateSamplePair{down: d, up: u, at: now, dRate: dRate, uRate: uRate}
 		res.PerDev[sip] = [2]float64{dRate, uRate}
 	}

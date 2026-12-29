@@ -67,9 +67,10 @@
 
   function fmtSpeed(b) {
     b = Number(b || 0);
+    if (!isFinite(b) || b < 0) b = 0;
     if (b >= 1048576) return (b / 1048576).toFixed(2) + ' MB/s';
-    if (b >= 1024) return (b / 1024).toFixed(0) + ' KB/s';
-    return b + ' B/s';
+    if (b >= 1024) return Math.round(b / 1024) + ' KB/s';
+    return Math.round(b) + ' B/s';
   }
 
   function fmtBytes(b) {
