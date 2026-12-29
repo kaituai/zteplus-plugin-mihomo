@@ -218,26 +218,11 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool, 
 		}
 
 		if shouldSwitch {
+			// Put bestNode first and KEEP all existing candidates (and fallback groups like AUTO-DELAY) in group.Proxies!
 			a.mu.Lock()
 			for i := range a.settings.Groups {
 				if a.settings.Groups[i].Name == g.Name {
 					rest := removeStr(a.settings.Groups[i].Proxies, bestNode)
-					if force {
-						var concreteOnly []string
-						for _, m := range rest {
-							isGrp := false
-							for _, og := range a.settings.Groups {
-								if og.Name == m {
-									isGrp = true
-									break
-								}
-							}
-							if !isGrp {
-								concreteOnly = append(concreteOnly, m)
-							}
-						}
-						rest = concreteOnly
-					}
 					a.settings.Groups[i].Proxies = append([]string{bestNode}, rest...)
 				}
 			}
