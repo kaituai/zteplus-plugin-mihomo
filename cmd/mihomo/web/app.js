@@ -81,6 +81,7 @@
 
   var TAB_HINTS = {
     conns: '实时透视局域网流量 · 一键加规则',
+    chain: '前置中转与落地节点组合 · 链式出口管理',
     proxy: '一站式管理分组、成员、切换与测速',
     pool: '管理多格式订阅源与全协议手动节点',
     rules: '自定义置顶 · 支持设备/场景/MRS',
@@ -97,9 +98,10 @@
     if (state.currentTab === 'conns') {
       MH.refreshDeviceMap(true);
       MH.loadConns(true);
+    } else if (state.currentTab === 'chain') {
+      if (MH.loadChains) MH.loadChains();
     } else if (state.currentTab === 'proxy') {
       MH.loadGroups(true);
-      if (MH.loadChains) MH.loadChains();
     } else if (state.currentTab === 'pool') {
       Promise.all([MH.ensureGroupNames(), MH.loadProxiesOnly()]).then(function () { MH.loadPool(); });
     } else if (state.currentTab === 'rules') {
@@ -212,7 +214,8 @@
   setInterval(fitFrameToContent, 3000);
   setInterval(function () {
     refreshOverview();
-    if (state.currentTab === 'proxy') { MH.loadGroups(false); if (MH.loadChains) MH.loadChains(); }
+    if (state.currentTab === 'proxy') { MH.loadGroups(false); }
+    if (state.currentTab === 'chain' && MH.loadChains) MH.loadChains();
     if (state.currentTab === 'conns') MH.loadConns(false);
   }, 5000);
 })();

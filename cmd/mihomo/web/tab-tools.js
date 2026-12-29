@@ -143,40 +143,59 @@
     var box = $('chainProxyList');
     if (!box) return;
     var list = chainCache.chains || [];
-    var badge = $('chainCountBadge');
-    if (badge) badge.textContent = list.length + ' 条';
+    if ($('chainCountBadge')) $('chainCountBadge').textContent = list.length + ' 条';
+
     if (!list.length) {
-      box.innerHTML = '<div class="empty" style="padding:14px 8px">尚未配置链式节点。可将「干净落地节点」套在「高速中转节点/分组」后面使用（例如前置走 台湾-1，落地走 香港-HW）。</div>';
+      box.innerHTML = '<div class="card chain-empty-card">' +
+        '<div class="chain-empty-title">还没有配置链式代理</div>' +
+        '<p class="chain-empty-desc">点击右上角「+ 新建链式代理」，选择一个高速前置中转（或分组）与一个干净落地节点，即可生成可在任意策略分组中使用的链式出口。</p>' +
+        '</div>';
       MH.sync();
       return;
     }
-    var html = '';
-    list.forEach(function (cs, idx) {
-      var gTags = (cs.groups || []).map(function (g) { return '<span class="pool-tag">' + esc(g) + '</span>'; }).join(' ');
-      html += '<div class="inset" style="padding:11px 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">' +
-        '<div style="min-width:0;flex:1 1 260px">' +
-          '<div class="row wrap" style="gap:8px">' +
-            '<b style="font-size:13.5px">' + esc(cs.name) + '</b>' +
+
+    var html = list.map(function (cs, idx) {
+      var gTags = '';
+      (cs.groups || []).forEach(function (g) { gTags += '<span class="pool-tag pool-group-tag">' + esc(g) + '</span>'; });
+      return '<div class="card chain-item-card' + (cs.enabled ? '' : ' off') + '">' +
+        '<div class="chain-card-head">' +
+          '<div class="chain-card-title-wrap">' +
+            '<span class="chain-card-name" title="' + esc(cs.name) + '">' + esc(cs.name) + '</span>' +
             '<span class="badge ' + (cs.enabled ? 'green' : 'muted') + '">' + (cs.enabled ? '已启用' : '已停用') + '</span>' +
-            '<span class="mini-muted">前置中转 → 落地</span>' +
           '</div>' +
-          '<div class="mono" style="margin-top:5px;font-size:12.5px;word-break:break-all"><b>' + esc(cs.front) + '</b> <span class="muted">──▶</span> <b>' + esc(cs.landing) + '</b></div>' +
-          (gTags ? '<div style="margin-top:5px">' + gTags + '</div>' : '<div class="mini-muted" style="margin-top:4px">未挂载到分组（可手动编辑挂载）</div>') +
+          '<input type="checkbox" class="toggle ch-en" data-i="' + idx + '" ' + (cs.enabled ? 'checked' : '') + ' title="启用/停用此链式节点">' +
         '</div>' +
-        '<div class="row-actions">' +
-          '<input type="checkbox" class="toggle ch-en" data-i="' + idx + '" ' + (cs.enabled ? 'checked' : '') + ' title="启用/停用">' +
-          '<button type="button" class="btn ghost mini-btn ch-edit" data-i="' + idx + '">编辑</button>' +
-          '<button type="button" class="btn ghost mini-btn ch-del" data-i="' + idx + '">删除</button>' +
+
+        '<div class="chain-path-visual">' +
+          '<div class="chain-node-chip front" title="前置中转：' + esc(cs.front) + '">' +
+            '<small>前置中转</small><b>' + esc(cs.front) + '</b>' +
+          '</div>' +
+          '<div class="chain-arrow-svg">' + MH.chevronSVG + '</div>' +
+          '<div class="chain-node-chip land" title="落地节点：' + esc(cs.landing) + '">' +
+            '<small>落地出口</small><b>' + esc(cs.landing) + '</b>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="chain-groups-row">' +
+          '<span class="mini-muted">已挂载分组：</span>' +
+          '<div class="pool-group-wrap">' + (gTags || '<span class="muted sm">未挂载（可编辑选择分组）</span>') + '</div>' +
+        '</div>' +
+
+        '<div class="chain-card-actions">' +
+          '<button type="button" class="btn mini-btn btn-edit-blue ch-edit" data-i="' + idx + '">编辑</button>' +
+          '<button type="button" class="btn mini-btn btn-del-red ch-del" data-i="' + idx + '">删除</button>' +
         '</div>' +
       '</div>';
-    });
-    box.innerHTML = '<div class="stack" style="gap:8px">' + html + '</div>';
+    }).join('');
+    // Use a right-pointing arrow instead of downward chevron in chain-path-visual: replace chevron path with horizontal arrow
+    html = html.split(MH.chevronSVG).join('<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>');
+    box.innerHTML = html || '<div class="card"><div class="empty">暂无链式节点</div></div>';
 
     Array.prototype.forEach.call(box.querySelectorAll('.ch-en'), function (cb) {
       cb.onchange = function () {
         var cs = chainCache.chains[Number(cb.getAttribute('data-i'))];
         MH.api('api/chain-proxies/upsert', { id: cs.id, name: cs.name, front: cs.front, landing: cs.landing, groups: cs.groups || [], enabled: cb.checked })
-          .then(function () { loadChains(); MH.toast('链式节点状态已更新', 'ok'); })
+          .then(function () { loadChains(); MH.toast('链式节点「' + cs.name + '」已' + (cb.checked ? '启用' : '停用'), 'ok'); })
           .catch(function (e) { MH.toast(e.message, 'err'); loadChains(); });
       };
     });
@@ -187,8 +206,8 @@
       b.onclick = function () {
         var cs = chainCache.chains[Number(b.getAttribute('data-i'))];
         MH.askConfirm({
-          title: '删除链式节点',
-          message: '确定删除链式虚拟节点「' + cs.name + '」？原始前置与落地节点不受影响，将同步从所挂载分组中移除。',
+          title: '删除链式代理',
+          message: '确定删除链式虚拟节点「' + cs.name + '」？前置与落地节点本身不受影响，将同步从挂载的分组中移除。',
           okText: '删除',
           danger: true,
           onConfirm: function () {
@@ -585,7 +604,7 @@
           if (state.currentTab === 'proxy' && MH.loadGroups) MH.loadGroups(false);
           if (MH.refreshOverview) MH.refreshOverview();
         }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); })
-          .finally(function () { btn.disabled = false; btn.textContent = '保存链式节点'; });
+          .finally(function () { MH.setBtnLoading(btn, false); });
       };
     }
 

@@ -358,7 +358,48 @@ func normalizeSubProxy(m map[string]any, used map[string]bool) (Proxy, bool) {
 	used[name] = true
 	p["name"] = name
 	delete(p, "packet-encoding")
+	sanitizeVMessFields(p)
 	return p, true
+}
+
+// normalizeVMessCipher maps common VMess cipher aliases (e.g. SS's chacha20-ietf-poly1305 mistakenly
+// used for VMess) to mihomo's canonical VMess security names.
+func normalizeVMessCipher(raw string) string {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	switch c {
+	case "chacha20-ietf-poly1305", "chacha20", "chacha20poly1305":
+		return "chacha20-poly1305"
+	case "aes128gcm", "aes-128":
+		return "aes-128-gcm"
+	case "auto", "aes-128-gcm", "chacha20-poly1305", "none", "":
+		if c == "" {
+			return "auto"
+		}
+		return c
+	default:
+		// Guard against malformed cipher names breaking the ENTIRE config hot-reload;
+		// fall back to auto (AES-128-GCM on arm64 / ChaCha20 on non-AES-CE).
+		return "auto"
+	}
+}
+
+func sanitizeVMessFields(p Proxy) {
+	if strings.ToLower(strings.TrimSpace(strField(p["type"]))) != "vmess" {
+		return
+	}
+	// Normalize `method` -> `cipher` if user/airport wrote method on a vmess node.
+	if (p["cipher"] == nil || strings.TrimSpace(strField(p["cipher"])) == "") && p["method"] != nil {
+		p["cipher"] = p["method"]
+	}
+	delete(p, "method")
+	if p["cipher"] != nil {
+		p["cipher"] = normalizeVMessCipher(strField(p["cipher"]))
+	}
+	// Ensure skip-cert-verify is a strict bool so WeaklyTypedInput never misparses string booleans.
+	if v, ok := p["skip-cert-verify"]; ok {
+		s := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+		p["skip-cert-verify"] = (s == "true" || s == "1")
+	}
 }
 
 // ParseSubscription parses either Clash YAML (`proxies: [...]`), JSON (`proxies`), or Base64/plain share-link lists.
@@ -924,7 +965,7 @@ func parseVmessLink(rest string) (Proxy, bool) {
 	if name == "" {
 		name = fmt.Sprintf("%s:%d", server, port)
 	}
-	cipher := firstNonEmpty(strField(vm["scy"]), "auto")
+	cipher := normalizeVMessCipher(firstNonEmpty(strField(vm["scy"]), strField(vm["security"]), "auto"))
 	p := Proxy{
 		"name":    name,
 		"type":    "vmess",
@@ -938,7 +979,7 @@ func parseVmessLink(rest string) (Proxy, bool) {
 	tlsFlag := strings.ToLower(strField(vm["tls"]))
 	if tlsFlag == "tls" || tlsFlag == "true" || tlsFlag == "1" {
 		p["tls"] = true
-		if sni := firstNonEmpty(strField(vm["sni"]), strField(vm["host"])); sni != "" {
+		if sni := firstNonEmpty(strField(vm["sni"]), strField(vm["peer"]), strField(vm["host"])); sni != "" {
 			p["servername"] = sni
 		}
 		if fp := strField(vm["fp"]); fp != "" {
@@ -947,6 +988,11 @@ func parseVmessLink(rest string) (Proxy, bool) {
 		if alpn := splitCSV(strField(vm["alpn"])); len(alpn) > 0 {
 			p["alpn"] = alpn
 		}
+	}
+	// Preserve skip-cert-verify / insecure flags from vmess JSON share links (v2rayN / v2rayNG / NekoRay fields).
+	insecureVal := firstNonEmpty(strField(vm["skip-cert-verify"]), strField(vm["insecure"]), strField(vm["allowInsecure"]), strField(vm["allow_insecure"]))
+	if insecureVal == "1" || strings.EqualFold(insecureVal, "true") {
+		p["skip-cert-verify"] = true
 	}
 	netw := strings.ToLower(strField(vm["net"]))
 	switch netw {

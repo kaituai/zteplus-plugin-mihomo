@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=86">
+  <link rel="stylesheet" href="style.css?v=88">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=86" defer></script>
-  <script src="modal.js?v=86" defer></script>
-  <script src="tab-conns.js?v=86" defer></script>
-  <script src="tab-groups.js?v=86" defer></script>
-  <script src="tab-nodes.js?v=86" defer></script>
-  <script src="tab-rules.js?v=86" defer></script>
-  <script src="tab-alert.js?v=86" defer></script>
-  <script src="tab-settings.js?v=86" defer></script>
-  <script src="tab-backup.js?v=86" defer></script>
-  <script src="tab-tools.js?v=86" defer></script>
-  <script src="app.js?v=86" defer></script>
+  <script src="core.js?v=88" defer></script>
+  <script src="modal.js?v=88" defer></script>
+  <script src="tab-conns.js?v=88" defer></script>
+  <script src="tab-groups.js?v=88" defer></script>
+  <script src="tab-nodes.js?v=88" defer></script>
+  <script src="tab-rules.js?v=88" defer></script>
+  <script src="tab-alert.js?v=88" defer></script>
+  <script src="tab-settings.js?v=88" defer></script>
+  <script src="tab-backup.js?v=88" defer></script>
+  <script src="tab-tools.js?v=88" defer></script>
+  <script src="app.js?v=88" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -69,6 +69,7 @@
     <div class="nav-bar">
       <div class="tabs" id="mainTabs">
         <button type="button" data-tab="conns" aria-pressed="true">实时连接</button>
+        <button type="button" data-tab="chain" aria-pressed="false">链式代理</button>
         <button type="button" data-tab="proxy" aria-pressed="false">代理分组</button>
         <button type="button" data-tab="pool" aria-pressed="false">代理节点</button>
         <button type="button" data-tab="rules" aria-pressed="false">分流规则</button>
@@ -162,6 +163,49 @@
     </section>
 
     <!-- 2. 代理分组（一站式：分流诊断 + 分组新建/编辑/挑成员/切换/测延迟/测带宽） -->
+    <!-- 1.5 链式代理（独立页签：前置中转 → 落地出口） -->
+    <section id="tab-chain" class="stack" style="display:none">
+      <div class="card chain-hero-card">
+        <div class="chain-hero-top">
+          <div>
+            <div class="row" style="gap:10px;align-items:center">
+              <h2 class="m0">链式代理</h2>
+              <span class="badge blue" id="chainCountBadge">0 条</span>
+            </div>
+            <p class="muted sm" style="margin:6px 0 0">组合「前置中转」与「落地节点」，流量先经前置节点接力，再从落地节点访问目标。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn" id="btnRefreshChains">刷新</button>
+            <button type="button" class="btn primary" id="btnNewChain">+ 新建链式代理</button>
+          </div>
+        </div>
+
+        <div class="chain-flow-banner mt14">
+          <div class="flow-step">
+            <div class="flow-step-label">你的设备</div>
+            <div class="flow-step-val">局域网终端</div>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-step flow-step-front">
+            <div class="flow-step-label">① 前置中转</div>
+            <div class="flow-step-val">高速中转分组或节点</div>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-step flow-step-land">
+            <div class="flow-step-label">② 落地节点</div>
+            <div class="flow-step-val">最终出口 IP</div>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-step">
+            <div class="flow-step-label">目标网站</div>
+            <div class="flow-step-val">看到的是落地 IP</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="chainProxyList" class="chain-cards-grid"></div>
+    </section>
+
     <section id="tab-proxy" class="stack" style="display:none">
       <div class="card compact-card">
         <form id="diagForm" class="diag-row">
@@ -191,23 +235,7 @@
         <div class="card"><div class="empty">正在加载代理分组与节点…</div></div>
       </div>
 
-      <!-- 链式代理（前置中转 → 落地节点，dialer-proxy） -->
-      <div class="card">
-        <div class="card-head" style="margin-bottom:10px">
-          <div>
-            <div class="row wrap" style="gap:8px">
-              <h3 class="m0">链式代理（前置中转 → 落地）</h3>
-              <span class="badge blue" id="chainCountBadge">0 条</span>
-            </div>
-            <p class="muted sm" style="margin:4px 0 0">基于内核 <code>dialer-proxy</code> 合成独立链式虚拟节点：适合「先走高速中转、再跳干净原生 IP 落地」解锁 AI/流媒体。生成后可在上方任意分组选中。</p>
-          </div>
-          <div class="head-actions">
-            <button type="button" class="btn ghost mini-btn" id="btnRefreshChains">刷新</button>
-            <button type="button" class="btn primary mini-btn" id="btnNewChain">+ 新建链式节点</button>
-          </div>
-        </div>
-        <div id="chainProxyList"><div class="empty">加载中…</div></div>
-      </div>
+
     </section>
 
     <!-- 3. 代理节点（纯净资源池：订阅源管理 + 手动多协议节点 + 统一代理池） -->
@@ -219,9 +247,10 @@
             <p class="muted sm" style="margin:4px 0 0">汇总订阅与手动节点，按来源或延迟筛选后批量编排进任意分组。</p>
           </div>
           <div class="head-actions">
+            <button type="button" class="btn" id="btnOpenFavList" title="查看收藏节点列表，支持测速、测带宽、测落地与移除收藏">收藏节点 <span class="count-pill" id="favCountPill">0</span></button>
             <button type="button" class="btn" id="btnOpenManualList">手动节点 <span class="count-pill" id="manualCountPill">0</span></button>
             <button type="button" class="btn" id="btnOpenSubList">订阅源 <span class="count-pill" id="subCountPill">0</span></button>
-            <button type="button" class="btn fav-top-btn" id="btnOpenFavList" title="查看收藏节点列表，支持测速、测带宽、测落地与移除收藏"><span class="fav-inline-star">★</span> 收藏节点 <span class="count-pill" id="favCountPill">0</span></button>
+            
             <button type="button" class="btn" id="btnRefreshAllSubs" title="拉取并解析所有启用中的订阅源">更新订阅</button>
             <button type="button" class="btn" id="btnPoolDelayAll" title="对当前筛选结果限并发测速（最多 6 并发），测完自动按延迟排序">全池测速</button>
             <button type="button" class="btn" id="btnPoolHealth" title="检查重复冗余与超时失效节点，生成体检报告">节点体检</button>
@@ -265,7 +294,7 @@
             <thead>
               <tr>
                 <th style="width:34px"></th>
-                <th style="width:38px;text-align:center">★</th>
+                <th class="col-nowrap" style="width:52px;text-align:center">收藏</th>
                 <th>节点名称 / 地址</th>
                 <th class="col-nowrap">协议 / 标签</th>
                 <th class="col-nowrap">延迟</th>

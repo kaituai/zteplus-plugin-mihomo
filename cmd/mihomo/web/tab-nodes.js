@@ -204,6 +204,12 @@
     return syncFavoritesToServer();
   }
 
+  function starIconSVG(on) {
+    return on
+      ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="#f59e0b" stroke="#d97706" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+  }
+
   function toggleFavorite(name) {
     if (!name) return;
     state.favoritesMap = state.favoritesMap || {};
@@ -215,7 +221,7 @@
     try { selBtn = d.querySelector('.fav-star-btn[data-n="' + (window.CSS && CSS.escape ? CSS.escape(name) : name) + '"]'); } catch (_) {}
     if (selBtn) {
       selBtn.classList.toggle('on', nowFav);
-      selBtn.textContent = nowFav ? '★' : '☆';
+      selBtn.innerHTML = starIconSVG(nowFav);
       selBtn.title = nowFav ? '取消收藏' : '收藏该节点';
     }
     updatePoolHeaderCounts();
@@ -242,12 +248,11 @@
         exLine = '<div style="margin-top:2px"><span class="exit-pill' + (ex.error ? ' err' : '') + '" title="' + esc(MH.exitTitleText(ex)) + '">' + esc(exTxt) + '</span></div>';
       }
       var spdTxt = state.speedCache[it.name] ? state.speedCache[it.name] : '';
-      var spdHtml = '<div class="pool-speed-cell"><span class="pool-speed-val' + (spdTxt ? '' : ' muted') + '">' + esc(spdTxt || '—') + '</span>' +
-        '<button type="button" class="pool-bench-link" data-n="' + esc(it.name) + '">测带宽</button></div>';
+      var spdHtml = '<span class="pool-speed-val' + (spdTxt ? '' : ' muted') + '">' + esc(spdTxt || '—') + '</span>';
       var isFav = !!(state.favoritesMap && state.favoritesMap[it.name]);
       html += '<tr>' +
         '<td class="col-nowrap"><input type="checkbox" class="pool-chk" data-n="' + esc(it.name) + '" ' + (poolChecked[it.name] ? 'checked' : '') + ' style="width:15px;height:15px"></td>' +
-        '<td class="col-nowrap" style="text-align:center"><button type="button" class="fav-star-btn' + (isFav ? ' on' : '') + '" data-n="' + esc(it.name) + '" title="' + (isFav ? '取消收藏' : '收藏该节点') + '" aria-label="收藏">' + (isFav ? '★' : '☆') + '</button></td>' +
+        '<td class="col-nowrap" style="text-align:center"><button type="button" class="fav-star-btn' + (isFav ? ' on' : '') + '" data-n="' + esc(it.name) + '" title="' + (isFav ? '取消收藏' : '收藏该节点') + '" aria-label="收藏">' + starIconSVG(isFav) + '</button></td>' +
         '<td><div class="cell-clip clip-node" title="' + esc(it.name) + '"><b>' + esc(it.name) + '</b></div><div class="mini-muted mono cell-clip clip-node" title="' + esc(addr) + '">' + esc(addr) + '</div>' + exLine + '</td>' +
         '<td class="col-nowrap"><span class="src-pill">' + esc(protoLabel(it.type)) + '</span> <span class="sub-tag-badge">' + esc(it.tag || it.source_name) + '</span></td>' +
         '<td class="col-nowrap">' + MH.delayTagHtml(it.name, dly) + '</td>' +
@@ -272,14 +277,6 @@
       btn.onclick = function (ev) {
         if (ev && ev.stopPropagation) ev.stopPropagation();
         toggleFavorite(btn.getAttribute('data-n'));
-      };
-    });
-    Array.prototype.forEach.call(tbody.querySelectorAll('.pool-bench-link'), function (btn) {
-      btn.onclick = function () {
-        var n = btn.getAttribute('data-n');
-        btn.textContent = '测速中';
-        btn.disabled = true;
-        runNodesBenchmark([n], function () { renderPoolTable(); });
       };
     });
     Array.prototype.forEach.call(tbody.querySelectorAll('.pool-rm'), function (btn) {

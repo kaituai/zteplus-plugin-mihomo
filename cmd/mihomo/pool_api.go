@@ -179,7 +179,31 @@ func cloneNodeMap(in nodes.Proxy) nodes.Proxy {
 	for k, v := range in {
 		out[k] = v
 	}
+	sanitizeVMessProxyMap(out)
 	return out
+}
+
+func sanitizeVMessProxyMap(p nodes.Proxy) {
+	if strings.ToLower(strings.TrimSpace(fmt.Sprint(p["type"]))) != "vmess" {
+		return
+	}
+	if (p["cipher"] == nil || strings.TrimSpace(fmt.Sprint(p["cipher"])) == "") && p["method"] != nil {
+		p["cipher"] = p["method"]
+	}
+	delete(p, "method")
+	if p["cipher"] != nil {
+		c := strings.ToLower(strings.TrimSpace(fmt.Sprint(p["cipher"])))
+		switch c {
+		case "chacha20-ietf-poly1305", "chacha20", "chacha20poly1305":
+			p["cipher"] = "chacha20-poly1305"
+		case "aes128gcm", "aes-128":
+			p["cipher"] = "aes-128-gcm"
+		}
+	}
+	if v, ok := p["skip-cert-verify"]; ok {
+		s := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+		p["skip-cert-verify"] = (s == "true" || s == "1")
+	}
 }
 
 func (a *App) handlePoolList(w http.ResponseWriter, r *http.Request) {

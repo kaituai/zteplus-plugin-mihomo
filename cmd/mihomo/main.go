@@ -587,7 +587,7 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		if name == "" || reservedTopNames[name] {
 			continue
 		}
-		extra[name] = p
+		extra[name] = cloneNodeMap(p)
 	}
 	opts := engine.BuildOptions{
 		ExtraProxies:   extra,
