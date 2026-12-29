@@ -112,6 +112,7 @@
       MH.sync();
     });
     loadCoreVersion();
+    if (MH.loadLanProxySettings) MH.loadLanProxySettings();
   }
 
   function collectNotifyPrefs() {

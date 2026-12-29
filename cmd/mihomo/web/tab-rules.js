@@ -26,6 +26,7 @@
   function saveRulesQuiet(showMsg) {
     return MH.api('api/rules/save', { rules: state.rules, default_target: state.defaultTarget }).then(function () {
       renderRulesTable();
+      if (MH.refreshRuleConflicts) MH.refreshRuleConflicts();
       if (MH.refreshOverview) MH.refreshOverview();
       if (showMsg) MH.toast('分流规则已保存并热生效', 'ok');
     }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
@@ -437,6 +438,7 @@
   function saveSceneRules(msg) {
     return MH.api('api/scene-rules/save', { scene_rules: state.sceneRules }).then(function () {
       renderSceneRules();
+      if (MH.refreshRuleConflicts) MH.refreshRuleConflicts();
       if (MH.refreshOverview) MH.refreshOverview();
       if (msg !== false) MH.toast('场景分流已保存并热生效', 'ok');
     }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
@@ -536,6 +538,7 @@
       renderDevicePolicies();
       renderRulesTable();
       renderSceneRules();
+      if (MH.refreshRuleConflicts) MH.refreshRuleConflicts();
     }).catch(function (e) { MH.toast(e.message, 'err'); });
   }
 

@@ -5,16 +5,17 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=74">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js" defer></script>
-  <script src="modal.js" defer></script>
-  <script src="tab-conns.js" defer></script>
-  <script src="tab-groups.js" defer></script>
-  <script src="tab-nodes.js" defer></script>
-  <script src="tab-rules.js" defer></script>
-  <script src="tab-settings.js" defer></script>
-  <script src="app.js" defer></script>
+  <script src="core.js?v=74" defer></script>
+  <script src="modal.js?v=74" defer></script>
+  <script src="tab-conns.js?v=74" defer></script>
+  <script src="tab-groups.js?v=74" defer></script>
+  <script src="tab-nodes.js?v=74" defer></script>
+  <script src="tab-rules.js?v=74" defer></script>
+  <script src="tab-settings.js?v=74" defer></script>
+  <script src="tab-tools.js?v=74" defer></script>
+  <script src="app.js?v=74" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -170,6 +171,24 @@
       <div id="groupList" class="stack">
         <div class="card"><div class="empty">正在加载代理分组与节点…</div></div>
       </div>
+
+      <!-- 链式代理（前置中转 → 落地节点，dialer-proxy） -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <div class="row wrap" style="gap:8px">
+              <h3 class="m0">链式代理（前置中转 → 落地）</h3>
+              <span class="badge blue" id="chainCountBadge">0 条</span>
+            </div>
+            <p class="muted sm" style="margin:4px 0 0">基于内核 <code>dialer-proxy</code> 合成独立链式虚拟节点：适合「先走高速中转、再跳干净原生 IP 落地」解锁 AI/流媒体。生成后可在上方任意分组选中。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn ghost mini-btn" id="btnRefreshChains">刷新</button>
+            <button type="button" class="btn primary mini-btn" id="btnNewChain">+ 新建链式节点</button>
+          </div>
+        </div>
+        <div id="chainProxyList"><div class="empty">加载中…</div></div>
+      </div>
     </section>
 
     <!-- 3. 代理节点（纯净资源池：订阅源管理 + 手动多协议节点 + 统一代理池） -->
@@ -185,6 +204,7 @@
             <button type="button" class="btn" id="btnOpenManualList">手动节点<span class="count-pill" id="manualCountPill">0</span></button>
             <button type="button" class="btn" id="btnRefreshAllSubs" title="拉取并万能解析所有启用中的订阅源">更新订阅</button>
             <button type="button" class="btn" id="btnPoolDelayAll">全池测速</button>
+            <button type="button" class="btn" id="btnPoolHealth" title="检测重复冗余节点与连续超时失效节点，支持一键清理">节点体检</button>
             <button type="button" class="btn ghost" id="btnReloadPool">刷新</button>
           </div>
         </div>
@@ -316,8 +336,13 @@
           </div>
           <div class="head-actions">
             <input id="ruleSearch" placeholder="筛选规则或备注" style="width:160px;height:34px;padding:5px 10px;font-size:12.5px">
+            <button type="button" class="btn" id="btnRuleConflicts" title="检查自定义规则与场景规则之间的遮蔽、重叠与走向冲突">冲突检查</button>
             <button type="button" class="btn primary" id="btnOpenRuleModal">+ 添加规则</button>
           </div>
+        </div>
+        <div id="ruleConflictBox" class="mb12" style="display:none;padding:10px 12px;border-radius:12px;background:var(--inset);border:1px solid var(--line)">
+          <div id="ruleConflictSummary" class="row wrap" style="gap:6px;margin-bottom:6px">正在分析…</div>
+          <div id="ruleConflictList" style="max-height:260px;overflow-y:auto"></div>
         </div>
         <div class="table-scroll">
           <table class="table">
@@ -462,6 +487,43 @@
               <button type="button" class="btn primary" id="btnSaveDelayUrl">保存地址</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- 局域网显式共享代理端口（默认关闭，仅绑定 LAN IP） -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <div class="row wrap" style="gap:8px">
+              <h3 class="m0">局域网共享代理端口（HTTP / SOCKS5）</h3>
+              <span id="lanProxyStatusBadge" class="badge muted">默认关闭</span>
+            </div>
+            <p class="muted sm" style="margin:4px 0 0">开启后供电脑终端（git / npm / Docker）、电视或游戏设备手动填写代理使用；<b>仅监听路由器内网 IP</b>，并受防火墙 <code>ZTEPLUS_PLUG_MIHOMO_MIX</code> 保护，绝不向公网开放。</p>
+          </div>
+          <input type="checkbox" class="toggle" id="swLanProxy" title="开启/关闭局域网共享代理">
+        </div>
+        <div class="inset" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
+          <div class="grid-2-form" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+            <label class="fld" style="margin:0">监听端口（默认 7890）
+              <input id="inpLanProxyPort" type="number" min="1024" max="65535" value="7890" class="mono">
+            </label>
+            <label class="fld" style="margin:0">认证用户名（可选，留空免密）
+              <input id="inpLanProxyUser" placeholder="留空则不需要账号密码" autocomplete="off">
+            </label>
+          </div>
+          <div class="row wrap" style="gap:8px">
+            <label style="font-size:12.5px;white-space:nowrap">访问密码（可选）</label>
+            <input id="inpLanProxyPass" type="password" placeholder="留空则不设置密码" autocomplete="new-password" style="flex:1 1 180px;min-width:160px">
+            <button type="button" class="btn ghost mini-btn" id="btnClearLanAuth" title="清除已保存的账号密码">清除认证</button>
+          </div>
+          <div class="row wrap between" style="gap:8px">
+            <span class="sm muted">代理地址：<b class="mono" id="lanProxyUrlText">http://10.10.0.1:7890</b></span>
+            <div class="row-actions">
+              <button type="button" class="btn ghost mini-btn" id="btnCopyLanUrl">复制地址</button>
+              <button type="button" class="btn primary mini-btn" id="btnSaveLanProxy">保存共享代理设置</button>
+            </div>
+          </div>
+          <pre class="mini-muted mono" id="lanProxyExamples" style="margin:0;white-space:pre-wrap;word-break:break-all;background:var(--field);padding:8px 10px;border-radius:8px"></pre>
         </div>
       </div>
 
@@ -885,6 +947,88 @@
       <div class="actions mt12">
         <button type="button" class="btn" data-dlg-cancel>取消</button>
         <button type="button" class="btn primary" id="btnConfirmDevPolicy">保存设备策略</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 12. 新建/编辑链式代理节点弹窗 -->
+  <div id="src-chainModal" style="display:none">
+    <div>
+      <input type="hidden" id="chainModalId" value="">
+      <input type="hidden" id="chainModalOldName" value="">
+      <label class="fld">链式节点名称（将作为可选节点出现在分组里）
+        <input id="chainModalName" placeholder="例如：台湾中转-原生落地">
+      </label>
+      <div class="grid-2-form">
+        <label class="fld">① 前置中转（先连接它）
+          <select id="chainModalFront"></select>
+        </label>
+        <label class="fld">② 落地节点（最终出口 IP）
+          <select id="chainModalLanding"></select>
+        </label>
+      </div>
+      <div class="fld">
+        <span>挂载到哪些代理分组（可在分组中直接选用）</span>
+        <div id="chainModalGroups" class="mh-check-chips"></div>
+      </div>
+      <p class="hint blue">数据链路：你的设备 → <b>前置中转</b> → <b>落地节点</b> → 目标网站。对网站展示的是「落地节点」的 IP。</p>
+      <div class="actions mt12">
+        <button type="button" class="btn" data-dlg-cancel>取消</button>
+        <button type="button" class="btn primary" id="btnConfirmChainModal">保存链式节点</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 13. 节点体检弹窗 -->
+  <div id="src-poolHealthModal" style="display:none">
+    <div>
+      <div class="row wrap between mb12" style="gap:10px">
+        <div class="row wrap" style="gap:10px">
+          <span class="badge amber">重复冗余：<b id="phStatDup">0 条</b></span>
+          <span class="badge red">超时节点：<b id="phStatDead">未测</b></span>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn primary mini-btn" id="btnRunPoolHealth">开始全池体检（含延迟）</button>
+        </div>
+      </div>
+      <p class="mini-muted" id="phSummaryText" style="margin:0 0 10px">正在读取体检数据…</p>
+
+      <div id="phFilterTabs" class="tabs mb12" style="margin-bottom:10px">
+        <button type="button" data-phf="flagged" aria-pressed="true">问题与推荐关注</button>
+        <button type="button" data-phf="dup" aria-pressed="false">仅看重复</button>
+        <button type="button" data-phf="dead" aria-pressed="false">仅看超时</button>
+        <button type="button" data-phf="all" aria-pressed="false">全部线路</button>
+      </div>
+
+      <div class="m-table-wrap" style="max-height:360px;overflow-y:auto">
+        <table class="m-table">
+          <thead>
+            <tr>
+              <th style="width:34px"></th>
+              <th>节点名称 / 地址</th>
+              <th class="col-nowrap">来源</th>
+              <th class="col-nowrap">延迟</th>
+              <th>已加入分组</th>
+            </tr>
+          </thead>
+          <tbody id="phTableBody">
+            <tr><td colspan="5" class="empty">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:12.5px;color:var(--text);cursor:pointer">
+        <input type="checkbox" id="phDeleteManual" style="width:15px;height:15px">
+        <span>清理时也彻底删除手动节点（不勾选则只从各分组移出引用）</span>
+      </label>
+
+      <div class="actions between mt12">
+        <div class="row wrap" style="gap:8px">
+          <button type="button" class="btn mini-btn" id="phCleanDups" disabled>一键清理重复副本</button>
+          <button type="button" class="btn mini-btn" id="phCleanDead" disabled>一键清理超时节点</button>
+          <button type="button" class="btn ghost mini-btn" id="phCleanSelected">清理勾选</button>
+        </div>
+        <button type="button" class="btn" data-dlg-cancel>关闭</button>
       </div>
     </div>
   </div>

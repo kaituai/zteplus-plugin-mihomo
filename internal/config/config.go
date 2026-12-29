@@ -25,8 +25,8 @@ type RuleProviderSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
-	Behavior    string `json:"behavior"`     // "domain" | "ipcidr"
-	Target      string `json:"target"`       // "DIRECT" | "REJECT" | proxy group name
+	Behavior    string `json:"behavior"` // "domain" | "ipcidr"
+	Target      string `json:"target"`   // "DIRECT" | "REJECT" | proxy group name
 	Enabled     bool   `json:"enabled"`
 	DownloadVia string `json:"download_via"` // "DIRECT" | "PROXY" | group name
 	Custom      bool   `json:"custom,omitempty"`
@@ -105,29 +105,39 @@ func DefaultSceneRules() []SceneRuleSpec {
 	return []SceneRuleSpec{
 		{
 			ID: "scene-play-store", Name: "Google Play 商店内容（低延迟）",
-			Desc: "商店页面、应用详情、账号与接口请求。建议绑定低延迟自动选择组，让商店秒开。",
+			Desc:    "商店页面、应用详情、账号与接口请求。建议绑定低延迟自动选择组，让商店秒开。",
 			Enabled: false, Target: "AUTO-DELAY",
 			Domains: []string{"play.google.com", "play-fe.googleapis.com", "play.googleapis.com", "android.clients.google.com", "android.googleapis.com", "services.googleapis.com"},
 		},
 		{
 			ID: "scene-play-download", Name: "应用 / 大文件下载加速",
-			Desc: "APK 安装包、Play 下载跳转与大文件分发域名。建议绑定专门的「下载加速」分组（可挑下载快、流量足的节点）。",
+			Desc:    "APK 安装包、Play 下载跳转与大文件分发域名。建议绑定专门的「下载加速」分组（可挑下载快、流量足的节点）。",
 			Enabled: false, Target: "下载加速",
 			Domains: []string{"googlevideo.com", "xn--ngstr-lra8j.com", "gvt1.com", "gvt1-cn.com", "gvt2.com", "dl-ssl.google.com"},
 		},
 		{
 			ID: "scene-ai", Name: "海外 AI 工具专线",
-			Desc: "ChatGPT、Claude、Gemini 等 AI 服务，可绑定固定优质节点避免风控。",
+			Desc:    "ChatGPT、Claude、Gemini 等 AI 服务，可绑定固定优质节点避免风控。",
 			Enabled: false, Target: "PROXY",
 			Domains: []string{"openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "gemini.google.com"},
 		},
 		{
 			ID: "scene-video", Name: "海外视频流媒体",
-			Desc: "YouTube 与流媒体播放域名，可与普通网页分流到不同策略组。",
+			Desc:    "YouTube 与流媒体播放域名，可与普通网页分流到不同策略组。",
 			Enabled: false, Target: "PROXY",
 			Domains: []string{"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com"},
 		},
 	}
+}
+
+// ChainProxySpec creates a chained virtual node: traffic dials Landing THROUGH Front (dialer-proxy).
+type ChainProxySpec struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`    // virtual node display name (must not collide with groups)
+	Front   string   `json:"front"`   // relay proxy or group name (前置中转)
+	Landing string   `json:"landing"` // concrete landing node pool name (落地节点)
+	Groups  []string `json:"groups"`  // proxy groups this chained node is attached to
+	Enabled bool     `json:"enabled"`
 }
 
 // ProxyGroupSpec describes a native mihomo proxy-group managed from the UI.
@@ -170,24 +180,29 @@ type SubProvider struct {
 
 // Settings is persisted into RPKG_DATA_DIR/user_settings.json and merged over the host form file.
 type Settings struct {
-	CoreMode       string             `json:"core_mode"`
-	Groups         []ProxyGroupSpec   `json:"groups"`
-	RuleProviders  []RuleProviderSpec `json:"rule_providers"`
-	Rules          []RuleItem         `json:"rules"`
-	DefaultTarget  string             `json:"default_target"`
-	SubProviders   []SubProvider      `json:"sub_providers"`
-	SceneRules     []SceneRuleSpec    `json:"scene_rules"`
-	DevicePolicies []DevicePolicy     `json:"device_policies,omitempty"`
-	ManualNodes    []ManualNode       `json:"manual_nodes,omitempty"`
-	ManualMigrated bool               `json:"manual_migrated,omitempty"`
-	VlessLinks     string             `json:"vless_links,omitempty"`
-	DelayTestURL   string             `json:"delay_test_url"`
-	CoreMirrorURL  string             `json:"core_mirror_url,omitempty"`
-	Notify         NotifyPrefs        `json:"notify_prefs"`
-	SnifferEnabled bool               `json:"sniffer_enabled"`
-	RejectQUIC     bool               `json:"reject_quic"`
-	TCPConcurrent  bool               `json:"tcp_concurrent"`
-	UnifiedDelay   bool               `json:"unified_delay"`
+	CoreMode        string             `json:"core_mode"`
+	Groups          []ProxyGroupSpec   `json:"groups"`
+	RuleProviders   []RuleProviderSpec `json:"rule_providers"`
+	Rules           []RuleItem         `json:"rules"`
+	DefaultTarget   string             `json:"default_target"`
+	SubProviders    []SubProvider      `json:"sub_providers"`
+	SceneRules      []SceneRuleSpec    `json:"scene_rules"`
+	DevicePolicies  []DevicePolicy     `json:"device_policies,omitempty"`
+	ManualNodes     []ManualNode       `json:"manual_nodes,omitempty"`
+	ManualMigrated  bool               `json:"manual_migrated,omitempty"`
+	VlessLinks      string             `json:"vless_links,omitempty"`
+	DelayTestURL    string             `json:"delay_test_url"`
+	CoreMirrorURL   string             `json:"core_mirror_url,omitempty"`
+	Notify          NotifyPrefs        `json:"notify_prefs"`
+	SnifferEnabled  bool               `json:"sniffer_enabled"`
+	RejectQUIC      bool               `json:"reject_quic"`
+	TCPConcurrent   bool               `json:"tcp_concurrent"`
+	UnifiedDelay    bool               `json:"unified_delay"`
+	LANProxyEnabled bool               `json:"lan_proxy_enabled"`
+	LANProxyPort    int                `json:"lan_proxy_port"`
+	LANProxyUser    string             `json:"lan_proxy_user,omitempty"`
+	LANProxyPass    string             `json:"lan_proxy_pass,omitempty"`
+	ChainProxies    []ChainProxySpec   `json:"chain_proxies,omitempty"`
 
 	// Legacy fields retained only for transparent one-time migration from v0.1.x.
 	LegacyProxyDomains  string `json:"proxy_domains,omitempty"`
@@ -210,6 +225,7 @@ func Default() Settings {
 		SnifferEnabled: true,
 		TCPConcurrent:  true,
 		UnifiedDelay:   true,
+		LANProxyPort:   7890,
 		Groups: []ProxyGroupSpec{
 			{
 				Name:     "PROXY",
@@ -308,6 +324,16 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.TCPConcurrent)
 	case "unified_delay":
 		_ = json.Unmarshal(v, &s.UnifiedDelay)
+	case "lan_proxy_enabled":
+		_ = json.Unmarshal(v, &s.LANProxyEnabled)
+	case "lan_proxy_port":
+		_ = json.Unmarshal(v, &s.LANProxyPort)
+	case "lan_proxy_user":
+		_ = json.Unmarshal(v, &s.LANProxyUser)
+	case "lan_proxy_pass":
+		_ = json.Unmarshal(v, &s.LANProxyPass)
+	case "chain_proxies":
+		_ = json.Unmarshal(v, &s.ChainProxies)
 	case "migrated_v1":
 		_ = json.Unmarshal(v, &s.MigratedV1)
 	case "proxy_mode":
@@ -433,6 +459,21 @@ func (s *Settings) Normalize() {
 	if s.CoreMirrorURL != "" && !strings.HasPrefix(s.CoreMirrorURL, "http://") && !strings.HasPrefix(s.CoreMirrorURL, "https://") {
 		s.CoreMirrorURL = ""
 	}
+	if s.LANProxyPort < 1024 || s.LANProxyPort > 65535 || isReservedSelfPort(s.LANProxyPort) {
+		s.LANProxyPort = 7890
+	}
+	cleanCred := func(v string) string {
+		v = strings.TrimSpace(v)
+		v = strings.ReplaceAll(v, ":", "")
+		v = strings.ReplaceAll(v, "\r", "")
+		v = strings.ReplaceAll(v, "\n", "")
+		if len(v) > 64 {
+			v = v[:64]
+		}
+		return v
+	}
+	s.LANProxyUser = cleanCred(s.LANProxyUser)
+	s.LANProxyPass = cleanCred(s.LANProxyPass)
 
 	// Normalize manual nodes (keep unique IDs and unique display names).
 	usedMNID := map[string]bool{}
@@ -532,6 +573,44 @@ func (s *Settings) Normalize() {
 	if len(s.Groups) == 0 {
 		s.Groups = Default().Groups
 	}
+
+	groupNamesOnly := map[string]bool{}
+	for _, g := range s.Groups {
+		groupNamesOnly[g.Name] = true
+	}
+	// Normalize chain proxy specs (unique ID and non-colliding virtual name).
+	usedChainID := map[string]bool{}
+	usedChainName := map[string]bool{}
+	var cleanChains []ChainProxySpec
+	for i, cs := range s.ChainProxies {
+		cs.Name = strings.TrimSpace(cs.Name)
+		cs.Front = strings.TrimSpace(cs.Front)
+		cs.Landing = strings.TrimSpace(cs.Landing)
+		if cs.Name == "" || cs.Name == "DIRECT" || cs.Name == "REJECT" || cs.Name == "GLOBAL" || groupNamesOnly[cs.Name] || cs.Front == "" || cs.Landing == "" || cs.Front == cs.Name {
+			continue
+		}
+		if usedChainName[cs.Name] {
+			cs.Name = fmt.Sprintf("%s-%d", cs.Name, i+1)
+		}
+		usedChainName[cs.Name] = true
+		cs.ID = sanitizeID(cs.ID)
+		if cs.ID == "" || usedChainID[cs.ID] {
+			cs.ID = "chain-" + itoa(i+1)
+		}
+		usedChainID[cs.ID] = true
+		var cgs []string
+		seenCG := map[string]bool{}
+		for _, gn := range cs.Groups {
+			gn = strings.TrimSpace(gn)
+			if groupNamesOnly[gn] && !seenCG[gn] {
+				seenCG[gn] = true
+				cgs = append(cgs, gn)
+			}
+		}
+		cs.Groups = cgs
+		cleanChains = append(cleanChains, cs)
+	}
+	s.ChainProxies = cleanChains
 
 	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
 	for _, g := range s.Groups {
@@ -686,6 +765,14 @@ func SaveUser(dataDir string, s Settings) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+func isReservedSelfPort(p int) bool {
+	switch p {
+	case 1058, 7892, 9119, 17890, 19097:
+		return true
+	}
+	return false
 }
 
 func sanitizeID(s string) string {

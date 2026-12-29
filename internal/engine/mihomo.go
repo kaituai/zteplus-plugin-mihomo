@@ -24,9 +24,10 @@ const GroupSpeedBench = "BENCH-SPEED"
 
 // BuildOptions carries optional context when generating mihomo config.yaml.
 type BuildOptions struct {
-	ExtraProxies      map[string]nodes.Proxy // materialized pool nodes referenced by groups
-	ReadyFileSubs     map[string]bool        // subscription IDs whose converted YAML exists on tmpfs
-	HostDNSPort       int                    // optional RPKG_DNS_PORT to guard against loops
+	ExtraProxies  map[string]nodes.Proxy // materialized pool nodes referenced by groups
+	ReadyFileSubs map[string]bool        // subscription IDs whose converted YAML exists on tmpfs
+	HostDNSPort   int                    // optional RPKG_DNS_PORT to guard against loops
+	LANIP         string                 // RPKG_LAN_IP for optional LAN explicit mixed listener
 }
 
 // ValidateUpstreamDNS verifies that host-injected RPKG_UPSTREAM_DNS is a safe loopback address
@@ -299,6 +300,25 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 			"udp":    false,
 		},
 	}
+	if s.LANProxyEnabled {
+		bindIP := net.ParseIP(strings.TrimSpace(opts.LANIP))
+		// Hard safety: only ever bind to a private LAN IPv4 — never 0.0.0.0 / public addresses.
+		if bindIP != nil && bindIP.To4() != nil && bindIP.IsPrivate() {
+			lanListener := map[string]any{
+				"name":   "lan-shared-mixed",
+				"type":   "mixed",
+				"port":   s.LANProxyPort,
+				"listen": bindIP.String(),
+				"udp":    false,
+			}
+			if s.LANProxyUser != "" && s.LANProxyPass != "" {
+				lanListener["users"] = []map[string]any{
+					{"username": s.LANProxyUser, "password": s.LANProxyPass},
+				}
+			}
+			listeners = append(listeners, lanListener)
+		}
+	}
 
 	// Keep TCPConcurrent and UnifiedDelay enabled by default for faster dialing & consistent latency comparison.
 	cfg := map[string]any{
@@ -311,7 +331,6 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		"ipv6":                      false,
 		"tcp-concurrent":            s.TCPConcurrent,
 		"unified-delay":             s.UnifiedDelay,
-		"global-client-fingerprint": "chrome",
 		"keep-alive-idle":           30,
 		"keep-alive-interval":       15,
 		"external-controller":       fmt.Sprintf("127.0.0.1:%d", ctlPort),
@@ -325,7 +344,19 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		"rules":        append([]string{"SRC-IP-CIDR,127.0.0.1/32," + GroupSpeedBench + ",no-resolve"}, comp.MihomoRules...),
 	}
 	if len(finalTopProxies) > 0 {
-		cfg["proxies"] = finalTopProxies
+		// mihomo v1.19.36+ removed top-level global-client-fingerprint; inject per-proxy default when unset.
+		normalizedProxies := make([]nodes.Proxy, 0, len(finalTopProxies))
+		for _, p := range finalTopProxies {
+			cp := make(nodes.Proxy, len(p)+1)
+			for k, v := range p {
+				cp[k] = v
+			}
+			if fp, ok := cp["client-fingerprint"]; !ok || strings.TrimSpace(fmt.Sprint(fp)) == "" {
+				cp["client-fingerprint"] = "chrome"
+			}
+			normalizedProxies = append(normalizedProxies, cp)
+		}
+		cfg["proxies"] = normalizedProxies
 	}
 	if len(providers) > 0 {
 		cfg["proxy-providers"] = providers

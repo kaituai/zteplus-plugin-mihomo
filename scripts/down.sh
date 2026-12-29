@@ -36,9 +36,14 @@ if command -v iptables >/dev/null 2>&1; then
     iptables -t filter -D INPUT -j ZTEPLUS_PLUG_MIHOMO_GUARD >/dev/null 2>&1 || break
     i=$((i + 1))
   done
+  i=0
+  while [ "$i" -lt 16 ]; do
+    iptables -t filter -D INPUT -j ZTEPLUS_PLUG_MIHOMO_MIX >/dev/null 2>&1 || break
+    i=$((i + 1))
+  done
 
   for tbl in nat filter; do
-    for ch in ZTEPLUS_PLUG_MIHOMO_IP ZTEPLUS_PLUG_MIHOMO_QUIC ZTEPLUS_PLUG_MIHOMO_GUARD; do
+    for ch in ZTEPLUS_PLUG_MIHOMO_IP ZTEPLUS_PLUG_MIHOMO_QUIC ZTEPLUS_PLUG_MIHOMO_GUARD ZTEPLUS_PLUG_MIHOMO_MIX; do
       iptables -t "$tbl" -F "$ch" >/dev/null 2>&1 || true
       iptables -t "$tbl" -X "$ch" >/dev/null 2>&1 || true
     done

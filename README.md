@@ -39,3 +39,12 @@ python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg
 
 - 本项目代码基于 GPL-3.0（见 `LICENSE`）。
 - 内嵌 [mihomo](https://github.com/MetaCubeX/mihomo) 遵循上游 GPL-3.0 许可（详见 `THIRD_PARTY_NOTICES.md`）。
+
+
+## v1.3.0 新特性
+
+- **链式代理（前置中转 → 落地节点）**：基于内核原生 `dialer-proxy` 合成独立链式虚拟节点，内置循环引用检测，可在「代理分组」直接选用，适合高速中转解锁原生落地 IP。
+- **局域网共享代理端口（HTTP / SOCKS5 混合）**：默认关闭；开启后严格绑定 `${RPKG_LAN_IP}`，支持可选用户名/密码认证，并由独立 iptables 链 `ZTEPLUS_PLUG_MIHOMO_MIX` 限定仅 `lo` 与 LAN 网桥可达。
+- **节点体检与一键清理**：按协议、地址、端口与凭据指纹查重，支持全池延迟探测与超时节点/重复副本一键移出分组或删除。
+- **规则冲突与遮蔽体检**：自动识别被高优先级自定义规则遮蔽（永不生效）、跨场景重复覆盖及走向冲突的域名规则，并展示实际生效规则与走向。
+- **升级后页面自动刷新**：静态资源启用 `no-store` 并内置 `build_id` 巡检，插件热升级后已打开的旧页面会自动重载，不再出现旧表格残留。

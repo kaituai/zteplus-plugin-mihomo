@@ -111,6 +111,13 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/notify/test", a.handleNotifyTest)
 	mux.HandleFunc("GET /api/core-settings", a.handleCoreSettings)
 	mux.HandleFunc("POST /api/core-settings", a.handleCoreSettingsSave)
+	mux.HandleFunc("GET /api/chain-proxies", a.handleChainProxiesGet)
+	mux.HandleFunc("POST /api/chain-proxies/upsert", a.handleChainProxiesUpsert)
+	mux.HandleFunc("POST /api/chain-proxies/delete", a.handleChainProxiesDelete)
+	mux.HandleFunc("GET /api/rules/conflicts", a.handleRulesConflicts)
+	mux.HandleFunc("GET /api/pool/health", a.handlePoolHealth)
+	mux.HandleFunc("POST /api/pool/health/run", a.handlePoolHealthRun)
+	mux.HandleFunc("POST /api/pool/health/clean", a.handlePoolHealthClean)
 	mux.HandleFunc("GET /api/config/export", a.handleConfigExport)
 	mux.HandleFunc("GET /api/settings/export", a.handleSettingsExport)
 	mux.HandleFunc("POST /api/settings/import", a.handleSettingsImport)
@@ -125,7 +132,7 @@ func (a *App) routes() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-store")
 		switch {
 		case strings.HasSuffix(path, ".css"):
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")
@@ -179,6 +186,9 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"fakeip_cidr":     "198.18.0.0/15",
 		"dns_port":        a.dnsPort,
 		"redir_port":      a.redirPort,
+		"build_id":        buildID,
+		"lan_proxy_on":    s.LANProxyEnabled,
+		"lan_proxy_port":  s.LANProxyPort,
 	})
 }
 
@@ -1375,28 +1385,39 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sniffer_enabled": a.settings.SnifferEnabled,
-		"reject_quic":     a.settings.RejectQUIC,
-		"default_target":  a.settings.DefaultTarget,
-		"delay_test_url":  a.settings.DelayTestURL,
-		"core_mirror_url": a.settings.CoreMirrorURL,
-		"notify_prefs":    a.settings.Notify,
-		"notify_enabled":  a.notify.Enabled(),
-		"tcp_concurrent":  a.settings.TCPConcurrent,
-		"unified_delay":   a.settings.UnifiedDelay,
+		"sniffer_enabled":    a.settings.SnifferEnabled,
+		"reject_quic":        a.settings.RejectQUIC,
+		"default_target":     a.settings.DefaultTarget,
+		"delay_test_url":     a.settings.DelayTestURL,
+		"core_mirror_url":    a.settings.CoreMirrorURL,
+		"notify_prefs":       a.settings.Notify,
+		"notify_enabled":     a.notify.Enabled(),
+		"tcp_concurrent":     a.settings.TCPConcurrent,
+		"unified_delay":      a.settings.UnifiedDelay,
+		"lan_proxy_enabled":  a.settings.LANProxyEnabled,
+		"lan_proxy_port":     a.settings.LANProxyPort,
+		"lan_proxy_user":     a.settings.LANProxyUser,
+		"lan_proxy_has_pass": a.settings.LANProxyPass != "",
+		"lan_ip":             a.lanIP,
+		"build_id":           buildID,
 	})
 }
 
 func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SnifferEnabled *bool               `json:"sniffer_enabled"`
-		RejectQUIC     *bool               `json:"reject_quic"`
-		DefaultTarget  string              `json:"default_target"`
-		DelayTestURL   string              `json:"delay_test_url"`
-		CoreMirrorURL  *string             `json:"core_mirror_url"`
-		NotifyPrefs    *config.NotifyPrefs `json:"notify_prefs"`
-		TCPConcurrent  *bool               `json:"tcp_concurrent"`
-		UnifiedDelay   *bool               `json:"unified_delay"`
+		SnifferEnabled    *bool               `json:"sniffer_enabled"`
+		RejectQUIC        *bool               `json:"reject_quic"`
+		DefaultTarget     string              `json:"default_target"`
+		DelayTestURL      string              `json:"delay_test_url"`
+		CoreMirrorURL     *string             `json:"core_mirror_url"`
+		NotifyPrefs       *config.NotifyPrefs `json:"notify_prefs"`
+		TCPConcurrent     *bool               `json:"tcp_concurrent"`
+		UnifiedDelay      *bool               `json:"unified_delay"`
+		LANProxyEnabled   *bool               `json:"lan_proxy_enabled"`
+		LANProxyPort      *int                `json:"lan_proxy_port"`
+		LANProxyUser      *string             `json:"lan_proxy_user"`
+		LANProxyPass      *string             `json:"lan_proxy_pass"`
+		ClearLANProxyAuth bool                `json:"clear_lan_proxy_auth"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1418,6 +1439,26 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UnifiedDelay != nil && a.settings.UnifiedDelay != *req.UnifiedDelay {
 		a.settings.UnifiedDelay = *req.UnifiedDelay
+		needReload = true
+	}
+	if req.LANProxyEnabled != nil && a.settings.LANProxyEnabled != *req.LANProxyEnabled {
+		a.settings.LANProxyEnabled = *req.LANProxyEnabled
+		needReload = true
+	}
+	if req.LANProxyPort != nil && a.settings.LANProxyPort != *req.LANProxyPort {
+		a.settings.LANProxyPort = *req.LANProxyPort
+		needReload = true
+	}
+	if req.LANProxyUser != nil && a.settings.LANProxyUser != *req.LANProxyUser {
+		a.settings.LANProxyUser = *req.LANProxyUser
+		needReload = true
+	}
+	if req.ClearLANProxyAuth {
+		a.settings.LANProxyUser = ""
+		a.settings.LANProxyPass = ""
+		needReload = true
+	} else if req.LANProxyPass != nil && strings.TrimSpace(*req.LANProxyPass) != "" && a.settings.LANProxyPass != strings.TrimSpace(*req.LANProxyPass) {
+		a.settings.LANProxyPass = strings.TrimSpace(*req.LANProxyPass)
 		needReload = true
 	}
 	if strings.TrimSpace(req.DefaultTarget) != "" && a.settings.DefaultTarget != strings.TrimSpace(req.DefaultTarget) {

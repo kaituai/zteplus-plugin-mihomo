@@ -96,6 +96,7 @@
       MH.loadConns(true);
     } else if (state.currentTab === 'proxy') {
       MH.loadGroups(true);
+      if (MH.loadChains) MH.loadChains();
     } else if (state.currentTab === 'pool') {
       Promise.all([MH.ensureGroupNames(), MH.loadProxiesOnly()]).then(function () { MH.loadPool(); });
     } else if (state.currentTab === 'rules') {
@@ -187,7 +188,9 @@
   MH.initNodesTab();
   MH.initRulesTab();
   MH.initSettingsTab();
+  if (MH.initToolsTab) MH.initToolsTab();
   MH.initAllCustomSelects();
+  if (MH.startBuildWatcher) MH.startBuildWatcher();
 
   fitFrameToContent();
   refreshOverview();
@@ -198,7 +201,7 @@
   setInterval(fitFrameToContent, 3000);
   setInterval(function () {
     refreshOverview();
-    if (state.currentTab === 'proxy') MH.loadGroups(false);
+    if (state.currentTab === 'proxy') { MH.loadGroups(false); if (MH.loadChains) MH.loadChains(); }
     if (state.currentTab === 'conns') MH.loadConns(false);
   }, 5000);
 })();

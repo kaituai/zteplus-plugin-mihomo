@@ -70,6 +70,7 @@ type App struct {
 	logBuf      *LogBuffer
 	connRates   *rateTracker
 	bwAutoJob   bandwidthAutoJob
+	poolHealth  poolHealthJob
 	benchSlotMu sync.Mutex
 	benchJob    benchJob
 	exitJob     exitJob
@@ -382,8 +383,11 @@ func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
 	a.mu.RLock()
 	coreMode := a.settings.CoreMode
 	rejectQuic := a.settings.RejectQUIC
+	lanEnabled := a.settings.LANProxyEnabled
+	lanPort := a.settings.LANProxyPort
 	a.mu.RUnlock()
 
+	a.reconcileLANProxyGuard(ctx, lanEnabled, lanPort)
 	a.fw.RedirPort = a.redirPort
 	// When master switch is OFF (direct mode), also turn off QUIC rejection and custom CIDR redirects -> 100% FFE direct.
 	if coreMode == config.CoreModeDirect {
@@ -397,6 +401,41 @@ func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
 	}
 }
 
+// reconcileLANProxyGuard maintains ZTEPLUS_PLUG_MIHOMO_MIX on INPUT so the optional LAN mixed
+// listener is reachable ONLY from loopback and LAN bridge (never WAN/other interfaces), and fully
+// DROP-blocked on all interfaces when disabled.
+func (a *App) reconcileLANProxyGuard(ctx context.Context, enabled bool, port int) {
+	if port < 1024 || port > 65535 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	const chain = "ZTEPLUS_PLUG_MIHOMO_MIX"
+	runIpt := func(args ...string) bool {
+		c, cCancel := context.WithTimeout(cctx, 3*time.Second)
+		defer cCancel()
+		return exec.CommandContext(c, "iptables", args...).Run() == nil
+	}
+	for i := 0; i < 16; i++ {
+		if !runIpt("-t", "filter", "-D", "INPUT", "-j", chain) {
+			break
+		}
+	}
+	_ = runIpt("-t", "filter", "-F", chain)
+	_ = runIpt("-t", "filter", "-X", chain)
+	if !runIpt("-t", "filter", "-N", chain) {
+		return
+	}
+	runIpt("-t", "filter", "-A", chain, "-i", "lo", "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "ACCEPT")
+	if enabled && a.lanBridge != "" {
+		runIpt("-t", "filter", "-A", chain, "-i", a.lanBridge, "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "ACCEPT")
+	}
+	// DROP both tcp and udp packets to this port arriving on non-LAN interfaces or when disabled.
+	runIpt("-t", "filter", "-A", chain, "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "DROP")
+	runIpt("-t", "filter", "-A", chain, "-p", "udp", "--dport", strconv.Itoa(port), "-j", "DROP")
+	runIpt("-t", "filter", "-I", "INPUT", "1", "-j", chain)
+}
+
 // writeConfigFile renders config.yaml and writes atomically into runDir.
 func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 	a.mu.RLock()
@@ -406,6 +445,35 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 
 	materialized := a.materializePoolProxies()
 	referenced := map[string]bool{}
+	for gi := range s.Groups {
+		// Copy Proxies slice before appending so we never mutate a.settings backing arrays.
+		s.Groups[gi].Proxies = append([]string(nil), s.Groups[gi].Proxies...)
+	}
+	for _, cs := range s.ChainProxies {
+		if !cs.Enabled {
+			continue
+		}
+		landing, ok := materialized[cs.Landing]
+		if !ok {
+			continue
+		}
+		cp := cloneNodeMap(landing)
+		cp["name"] = cs.Name
+		cp["dialer-proxy"] = cs.Front
+		materialized[cs.Name] = cp
+		referenced[cs.Name] = true
+		// If Front is also a concrete pool node, ensure it exists in top-level proxies too.
+		if materialized[cs.Front] != nil {
+			referenced[cs.Front] = true
+		}
+		for gi := range s.Groups {
+			for _, gn := range cs.Groups {
+				if s.Groups[gi].Name == gn {
+					s.Groups[gi].Proxies = appendStrOnce(s.Groups[gi].Proxies, cs.Name)
+				}
+			}
+		}
+	}
 	for _, g := range s.Groups {
 		for _, m := range g.Proxies {
 			referenced[m] = true
@@ -421,6 +489,7 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		ExtraProxies:  extra,
 		ReadyFileSubs: a.readySubProviderIDs(s.SubProviders),
 		HostDNSPort:   a.hostDNSPort,
+		LANIP:         a.lanIP,
 	}
 	yamlBytes, comp, err := engine.BuildMihomoConfigWithOptions(s, manualOrdered, a.upstream, a.httpPort, a.redirPort, a.dnsPort, a.ctlPort, a.secret, opts)
 	if err != nil {
