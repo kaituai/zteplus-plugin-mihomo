@@ -8,8 +8,7 @@ import (
 )
 
 const (
-	flashFloorBytes     = 4 * 1024 * 1024  // keep >= 4 MiB free (well above 2.5 MiB hard floor)
-	coreSpaceFloorBytes = 66 * 1024 * 1024 // mihomo arm64 ELF is ~60-64 MiB
+	flashFloorBytes = 4 * 1024 * 1024 // keep >= 4 MiB free (well above 2.5 MiB hard floor)
 )
 
 func dirFreeBytes(dir string) (uint64, error) {
@@ -22,8 +21,8 @@ func dirFreeBytes(dir string) (uint64, error) {
 
 func checkSpaceForCore(dir string) error {
 	avail, err := dirFreeBytes(dir)
-	if err == nil && avail < coreSpaceFloorBytes {
-		return fmt.Errorf("系统临时分区剩余空间不足（可用 %.1f MB，需要约 62 MB）", float64(avail)/1048576.0)
+	if err == nil && avail > 0 && avail < leanCoreMinSpaceBytes {
+		return fmt.Errorf("系统临时分区剩余空间不足（可用 %.1f MiB，放置低内存原生内核约需 36 MiB，建议保留至少 44 MiB 余量）", float64(avail)/1048576.0)
 	}
 	return nil
 }

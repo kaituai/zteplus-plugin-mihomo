@@ -39,6 +39,7 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 		Interval      int      `json:"interval"`
 		Tolerance     int      `json:"tolerance"`
 		BandwidthAuto bool     `json:"bandwidth_auto"`
+		ClearUse      bool     `json:"clear_use,omitempty"` // from "挑成员": explicit selection overrides subscription `use`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -86,6 +87,9 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 		URL:           strings.TrimSpace(req.URL),
 		Interval:      req.Interval,
 		Tolerance:     req.Tolerance,
+	}
+	if req.ClearUse {
+		spec.Use = nil
 	}
 	if req.OldName == "" {
 		a.settings.Groups = append(a.settings.Groups, spec)
@@ -367,9 +371,45 @@ func (a *App) handleSceneRulesSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleScenePresetSetup creates missing scene groups (下载加速 + PLAY-低延迟) with clean settings.
+// handleScenePresetSetup creates missing scene groups (下载加速 + PLAY-低延迟) or enables game-direct preset.
 func (a *App) handleScenePresetSetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Preset string `json:"preset"` // "play" (default) | "game"
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+
 	a.mu.Lock()
+	if req.Preset == "game" {
+		found := false
+		for i := range a.settings.SceneRules {
+			if a.settings.SceneRules[i].ID == "scene-game-direct" {
+				a.settings.SceneRules[i].Target = "DIRECT"
+				a.settings.SceneRules[i].Enabled = true
+				found = true
+			}
+		}
+		if !found {
+			for _, preset := range config.DefaultSceneRules() {
+				if preset.ID == "scene-game-direct" {
+					preset.Target = "DIRECT"
+					preset.Enabled = true
+					a.settings.SceneRules = append(a.settings.SceneRules, preset)
+				}
+			}
+		}
+		a.settings.Normalize()
+		a.mu.Unlock()
+		a.saveCurrentSettings()
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		if err := a.applyEngine(ctx); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "preset": "game"})
+		return
+	}
+
 	existing := map[string]bool{}
 	for _, g := range a.settings.Groups {
 		existing[g.Name] = true

@@ -85,12 +85,14 @@
       if (!known && extraProtos.indexOf(cp) < 0) extraProtos.push(cp);
     });
 
+    var favCnt = Object.keys(state.favoritesMap || {}).filter(function (k) { return state.favoritesMap[k]; }).length;
     var html = '<option value="all">全部来源 / 标签 (' + state.poolItems.length + ')</option>';
+    html += '<option value="__fav">★ 仅看收藏节点 (' + favCnt + ')</option>';
     srcs.forEach(function (s) {
       html += '<option value="' + esc(s) + '">' + esc(labelMap[s]) + '</option>';
     });
     sel.innerHTML = html;
-    sel.value = (cur === 'all' || srcs.indexOf(cur) >= 0) ? cur : 'all';
+    sel.value = (cur === 'all' || cur === '__fav' || srcs.indexOf(cur) >= 0) ? cur : 'all';
 
     // Protocol dropdown: show the full supported protocol catalog (with current pool counts),
     // present-in-pool protocols listed first so common ones are easy to pick, followed by all others.
@@ -131,7 +133,8 @@
 
     var list = state.poolItems.filter(function (it) {
       var key = it.source_type + '|' + (it.source_id || it.source_name);
-      if (f !== 'all' && f !== key) return false;
+      if (f === '__fav') { if (!state.favoritesMap[it.name]) return false; }
+      else if (f !== 'all' && f !== key) return false;
       if (pf !== 'all' && canonicalProto(it.type) !== pf) return false;
       if (q) {
         var hay = (it.name + ' ' + it.server + ' ' + it.type + ' ' + (it.tag || '') + ' ' + (it.source_name || '')).toLowerCase();
@@ -140,18 +143,43 @@
       return true;
     });
 
-    if (sortBy === 'delay') {
+    if (sortBy === 'delay' || sortBy === 'fav') {
       list.sort(function (a, b) {
+        if (sortBy === 'fav') {
+          var fa = state.favoritesMap[a.name] ? 1 : 0;
+          var fb = state.favoritesMap[b.name] ? 1 : 0;
+          if (fa !== fb) return fb - fa;
+        }
         var da = getDelayFor(a.name);
         var db = getDelayFor(b.name);
         var va = (da && da > 0) ? da : 999999;
         var vb = (db && db > 0) ? db : 999999;
-        return va - vb;
+        if (va !== vb) return va - vb;
+        return a.name.localeCompare(b.name);
       });
     } else {
       list.sort(function (a, b) { return a.name.localeCompare(b.name); });
     }
     return list;
+
+  function saveFavoritesNow() {
+    var names = Object.keys(state.favoritesMap || {}).filter(function (k) { return state.favoritesMap[k]; });
+    return MH.api('api/pool/favorites', { names: names }).then(function (r) {
+      state.favoritesMap = {};
+      (r.favorites || names).forEach(function (n) { state.favoritesMap[n] = true; });
+      renderPoolFilter();
+      updatePoolHeaderCounts();
+    });
+  }
+
+  function toggleFavorite(name) {
+    state.favoritesMap = state.favoritesMap || {};
+    if (state.favoritesMap[name]) delete state.favoritesMap[name];
+    else state.favoritesMap[name] = true;
+    renderPoolFilter();
+    renderPoolTable();
+    saveFavoritesNow().catch(function (e) { MH.toast('保存收藏失败：' + e.message, 'err'); });
+  }
   }
 
   function renderPoolTable() {
@@ -171,8 +199,10 @@
         exLine = '<div style="margin-top:2px"><span class="exit-pill' + (ex.error ? ' err' : '') + '" title="' + esc(MH.exitTitleText(ex)) + '">' + esc(exTxt) + '</span></div>';
       }
       var spdLine = state.speedCache[it.name] ? '<div class="mini-muted" style="color:var(--primary-text);font-weight:600">' + esc(state.speedCache[it.name]) + '</div>' : '';
+      var isFav = !!(state.favoritesMap && state.favoritesMap[it.name]);
       html += '<tr>' +
         '<td class="col-nowrap"><input type="checkbox" class="pool-chk" data-n="' + esc(it.name) + '" ' + (poolChecked[it.name] ? 'checked' : '') + ' style="width:15px;height:15px"></td>' +
+        '<td class="col-nowrap" style="text-align:center"><button type="button" class="fav-star-btn' + (isFav ? ' on' : '') + '" data-n="' + esc(it.name) + '" title="' + (isFav ? '取消收藏' : '收藏该节点（收藏后可只测收藏节点、收藏优先排序）') + '" aria-label="收藏">' + (isFav ? '★' : '☆') + '</button></td>' +
         '<td><div class="cell-clip clip-node" title="' + esc(it.name) + '"><b>' + esc(it.name) + '</b></div><div class="mini-muted mono cell-clip clip-node" title="' + esc(addr) + '">' + esc(addr) + '</div>' + exLine + '</td>' +
         '<td class="col-nowrap"><span class="src-pill">' + esc(protoLabel(it.type)) + '</span> <span class="sub-tag-badge">' + esc(it.tag || it.source_name) + '</span></td>' +
         '<td class="col-nowrap">' + MH.delayTagHtml(it.name, dly) + spdLine + '</td>' +
@@ -185,11 +215,14 @@
     });
 
     var tbody = $('poolTableBody');
-    tbody.innerHTML = list.length ? html : '<tr><td colspan="6" class="empty">暂无匹配线路。点击右上角「订阅源」或「手动节点」添加。</td></tr>';
+    tbody.innerHTML = list.length ? html : '<tr><td colspan="7" class="empty">暂无匹配线路。点击右上角「订阅源」或「手动节点」添加。</td></tr>';
     updatePoolSelectedCount();
 
     Array.prototype.forEach.call(tbody.querySelectorAll('.pool-chk'), function (cb) {
       cb.onchange = function () { poolChecked[cb.getAttribute('data-n')] = cb.checked; updatePoolSelectedCount(); };
+    });
+    Array.prototype.forEach.call(tbody.querySelectorAll('.fav-star-btn'), function (btn) {
+      btn.onclick = function () { toggleFavorite(btn.getAttribute('data-n')); };
     });
     Array.prototype.forEach.call(tbody.querySelectorAll('.pool-rm'), function (btn) {
       btn.onclick = function () {
@@ -259,6 +292,8 @@
   function loadPool() {
     return Promise.all([MH.api('api/pool'), MH.api('api/providers'), MH.hydrateProbeCaches()]).then(function (res) {
       state.poolItems = res[0].items || [];
+      state.favoritesMap = {};
+      (res[0].favorites || []).forEach(function (n) { state.favoritesMap[n] = true; });
       if (res[0].groups && res[0].groups.length) state.groupNames = res[0].groups;
       state.subItems = res[1].sub_providers || [];
       updatePoolHeaderCounts();
@@ -462,11 +497,43 @@
   }
 
   function initNodesTab() {
+    function populateSubUpdateGroups(curGroup) {
+      var sel = $('subUpdateGroupSel');
+      if (!sel) return;
+      var names = ['PROXY'];
+      (state.groupNames || []).forEach(function (g) { if (names.indexOf(g) < 0) names.push(g); });
+      var h = '';
+      names.forEach(function (g) { h += '<option value="' + esc(g) + '">' + esc(g === 'PROXY' ? 'PROXY (主代理组)' : g) + '</option>'; });
+      sel.innerHTML = h;
+      sel.value = names.indexOf(curGroup || 'PROXY') >= 0 ? (curGroup || 'PROXY') : 'PROXY';
+    }
+
+    function loadSubUpdateSettingsUI() {
+      MH.api('api/core-settings').then(function (cs) {
+        var modeSel = $('subUpdateModeSel');
+        if (modeSel) modeSel.value = cs.sub_update_mode || 'auto';
+        populateSubUpdateGroups(cs.sub_update_group || 'PROXY');
+      }).catch(function () { populateSubUpdateGroups('PROXY'); });
+    }
+
     $('btnOpenSubList').onclick = function () {
       MH.openHostModal('subListModal', '订阅源管理', true);
       var b = $('btnAddSubFromList');
       if (b) b.onclick = function () { openSubModal(-1); };
-      loadPool();
+      var bSave = $('btnSaveSubUpdateMode');
+      if (bSave) {
+        bSave.onclick = function () {
+          var mode = ($('subUpdateModeSel') && $('subUpdateModeSel').value) || 'auto';
+          var grp = ($('subUpdateGroupSel') && $('subUpdateGroupSel').value) || 'PROXY';
+          bSave.disabled = true; bSave.textContent = '保存中…';
+          MH.api('api/core-settings', { sub_update_mode: mode, sub_update_group: grp }).then(function () {
+            MH.toast('订阅更新通道已保存（' + (mode === 'direct' ? '仅直连' : mode === 'proxy' ? '仅代理：' + grp : '自动：直连失败走 ' + grp) + '）', 'ok');
+          }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); }).finally(function () {
+            bSave.disabled = false; bSave.textContent = '保存通道';
+          });
+        };
+      }
+      loadPool().then(loadSubUpdateSettingsUI);
     };
 
     $('btnOpenManualList').onclick = function () {
@@ -484,17 +551,50 @@
       }).catch(function (e) { MH.toast('拉取失败：' + e.message, 'err'); });
     };
 
-    $('btnPoolDelayAll').onclick = function () {
-      var btn = $('btnPoolDelayAll');
+    function runPoolBoundedDelay(names, btn, labelIdle) {
+      if (!names.length) { MH.toast('没有可测速的节点', 'warn'); return; }
       btn.disabled = true; btn.textContent = '测速中…';
-      MH.api('api/group/delay', { group: 'BENCH-SPEED' }).then(function (r) {
+      MH.api('api/pool/delay', { names: names }).then(function (r) {
         Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
-        MH.toast('全池节点延迟测速完成', 'ok');
+        // Mark non-returned tested nodes as timeout (0) so sorting puts them at bottom consistently.
+        names.forEach(function (n) { if (state.delayCache[n] === undefined) state.delayCache[n] = 0; });
+        var sSel = $('poolSortBy');
+        if (sSel) sSel.value = 'delay';
+        MH.toast('已完成 ' + names.length + ' 个节点限并发测速，已按延迟从低到高自动排序', 'ok');
         renderPoolTable();
       }).catch(function (e) { MH.toast('测速失败：' + e.message, 'err'); }).finally(function () {
-        btn.disabled = false; btn.textContent = '全池测速';
+        btn.disabled = false; btn.textContent = labelIdle;
       });
+    }
+
+    $('btnPoolDelayAll').onclick = function () {
+      var names = getFilteredPoolItems().map(function (it) { return it.name; });
+      runPoolBoundedDelay(names, $('btnPoolDelayAll'), '全池测速');
     };
+
+    var btnFav = $('btnFavDelay');
+    if (btnFav) {
+      btnFav.onclick = function () {
+        var names = state.poolItems.filter(function (it) { return state.favoritesMap && state.favoritesMap[it.name]; }).map(function (it) { return it.name; });
+        if (!names.length) { MH.toast('还没有收藏节点，先点击节点行左侧的 ☆ 收藏几个节点吧', 'warn'); return; }
+        runPoolBoundedDelay(names, btnFav, '收藏测速');
+      };
+    }
+
+    var btnBatchFav = $('btnPoolBatchFav');
+    if (btnBatchFav) {
+      btnBatchFav.onclick = function () {
+        var added = 0;
+        state.favoritesMap = state.favoritesMap || {};
+        Object.keys(poolChecked).forEach(function (k) {
+          if (poolChecked[k] && !state.favoritesMap[k]) { state.favoritesMap[k] = true; added++; }
+        });
+        saveFavoritesNow().then(function () {
+          renderPoolTable();
+          MH.toast(added ? ('已将 ' + added + ' 个节点加入收藏 ★') : '勾选的节点均已在收藏夹中', 'ok');
+        }).catch(function (e) { MH.toast('收藏失败：' + e.message, 'err'); });
+      };
+    }
 
     $('btnReloadPool').onclick = function () {
       MH.ensureGroupNames().then(function () {

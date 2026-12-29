@@ -18,7 +18,7 @@ import (
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/rules"
 )
 
-const buildID = "1.4.1-r77"
+const buildID = "1.4.3-r79"
 
 // ---- Chain Proxies (dialer-proxy virtual nodes) ----
 
@@ -300,18 +300,12 @@ func (a *App) computePoolHealthEntries(testDelays bool) []poolHealthEntry {
 		a.mu.RUnlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 		defer cancel()
-		// GroupDelay on BENCH-SPEED runs concurrent kernel probes in one call.
+		// Direct bounded probes only — do NOT also fire mihomo's unbounded /group/BENCH-SPEED/delay call
+		// (that endpoint spawns unthrottled goroutines for every node in the pool).
 		res := map[string]int{}
-		if len(testNames) <= 60 {
-			m, err := a.client.GroupDelay(ctx, engine.GroupSpeedBench, testURL, 5000)
-			if err == nil {
-				for k, v := range m {
-					res[k] = v
-				}
-			}
-		}
+		_ = engine.GroupSpeedBench
 		// Also directly probe listed names (covers pool nodes even if BENCH-SPEED omitted any).
-		const workers = 8
+		const workers = 6
 		jobs := make(chan string)
 		var wg sync.WaitGroup
 		wg.Add(workers)
@@ -320,9 +314,15 @@ func (a *App) computePoolHealthEntries(testDelays bool) []poolHealthEntry {
 			go func() {
 				defer wg.Done()
 				for name := range jobs {
+					select {
+					case globalDelaySem <- struct{}{}:
+					case <-ctx.Done():
+						continue
+					}
 					pctx, pcancel := context.WithTimeout(ctx, 8*time.Second)
 					d, err := a.client.ProxyDelay(pctx, name, testURL, 5000)
 					pcancel()
+					<-globalDelaySem
 					resMu.Lock()
 					if err != nil {
 						res[name] = 0

@@ -12,13 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/engine"
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/nodes"
 	"gopkg.in/yaml.v3"
 )
@@ -34,34 +34,89 @@ type subFetchResult struct {
 	HasInfo   bool
 }
 
-func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-	defer cancel()
-
-	proxies := []*url.URL{nil}
-	if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", a.httpPort)); err == nil {
-		proxies = append([]*url.URL{pu}, proxies...)
+func (a *App) subFetchProxyURL() *url.URL {
+	port := a.subFetchPort
+	if port <= 0 {
+		port = engine.DefaultSubFetchPort
 	}
+	return &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", port)}
+}
+
+// selectSubUpdateOutbound points the SUB-UPDATE group at target ("DIRECT" or a proxy group name).
+// Best-effort: when the core is starting or in global mode, caller still benefits from listener routing.
+func (a *App) selectSubUpdateOutbound(ctx context.Context, target string) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+	_ = a.client.SelectProxy(ctx, "SUB-UPDATE", target)
+}
+
+func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult, error) {
+	a.mu.RLock()
+	mode := a.settings.SubUpdateMode
+	subGroup := a.settings.SubUpdateGroup
+	a.mu.RUnlock()
+	if mode == "" {
+		mode = config.SubUpdateModeAuto
+	}
+	if subGroup == "" {
+		subGroup = "PROXY"
+	}
+
+	// Determine attempt order. The dedicated sub-fetch listener (subFetchProxyURL) routes 100% through
+	// SUB-UPDATE group via mihomo's `proxy:` listener binding — it NEVER touches LAN devices or GLOBAL mode!
+	type attempt struct {
+		label    string
+		proxyURL *url.URL // nil = direct from router
+		target   string   // group for SUB-UPDATE when proxyURL != nil
+	}
+	var attempts []attempt
+	switch mode {
+	case config.SubUpdateModeDirect:
+		attempts = []attempt{{label: "直连", proxyURL: nil}}
+	case config.SubUpdateModeProxy:
+		attempts = []attempt{
+			{label: "代理分组 " + subGroup, proxyURL: a.subFetchProxyURL(), target: subGroup},
+			{label: "代理分组 PROXY", proxyURL: a.subFetchProxyURL(), target: "PROXY"},
+		}
+	default: // auto: direct first, then proxy channel automatically when direct is reset/blocked/404? (404 is link error, don't waste proxy)
+		attempts = []attempt{
+			{label: "直连", proxyURL: nil},
+			{label: "代理分组 " + subGroup, proxyURL: a.subFetchProxyURL(), target: subGroup},
+			{label: "代理分组 PROXY", proxyURL: a.subFetchProxyURL(), target: "PROXY"},
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 
 	var body []byte
 	var res subFetchResult
 	var lastErr error
-	for _, pu := range proxies {
+	for _, att := range attempts {
+		if att.proxyURL != nil {
+			// Ensure core is listening & switch SUB-UPDATE to desired target (best-effort, short timeout).
+			pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = a.client.Ping(pctx)
+			a.selectSubUpdateOutbound(pctx, att.target)
+			pcancel()
+		}
 		tr := &http.Transport{
 			Proxy:               nil,
 			DisableKeepAlives:   true,
 			TLSHandshakeTimeout: 10 * time.Second,
 			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		}
-		if pu != nil {
-			tr.Proxy = http.ProxyURL(pu)
+		if att.proxyURL != nil {
+			tr.Proxy = http.ProxyURL(att.proxyURL)
 		}
-		cl := &http.Client{Transport: tr, Timeout: 25 * time.Second}
+		cl := &http.Client{Transport: tr, Timeout: 22 * time.Second}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
 		req.Header.Set("User-Agent", "clash.meta/1.19")
 		resp, err := cl.Do(req)
 		if err != nil {
-			lastErr = err
+			lastErr = fmt.Errorf("%s失败：%v", att.label, err)
 			continue
 		}
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -69,12 +124,14 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 		uiHdr := resp.Header.Get("Subscription-Userinfo")
 		resp.Body.Close()
 		if err != nil || resp.StatusCode != 200 {
-			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			lastErr = fmt.Errorf("%s返回 HTTP %d", att.label, resp.StatusCode)
+			// HTTP 404/401/403 from BOTH direct and proxy means subscription URL itself is invalid/expired;
+			// still try proxy once in auto mode for IP-geo restrictions, but break immediately after first proxy 404.
 			continue
 		}
 		parsed, perr := nodes.ParseSubscription(b, ct)
 		if perr != nil || len(parsed) == 0 {
-			lastErr = fmt.Errorf("未解析到支持的节点")
+			lastErr = fmt.Errorf("%s未解析到支持的节点（链接可能已失效或格式不对）", att.label)
 			continue
 		}
 		raw, merr := yaml.Marshal(map[string]any{"proxies": parsed})
@@ -88,6 +145,7 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 			res.Userinfo = ui
 			res.HasInfo = true
 		}
+		log.Printf("[sub] provider %s fetched via %s (%d nodes)", sub.ID, att.label, res.NodeCount)
 		break
 	}
 	if len(body) == 0 {
@@ -102,6 +160,10 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 }
 
 func (a *App) refreshSubscriptions(targetID string) (succeeded int, failed int) {
+	// Serialize subscription refreshes so repeated clicks / scheduler overlap never pile up
+	// parallel HTTP fetches and concurrent PUT /configs?force=true reload storms.
+	a.subRefreshMu.Lock()
+	defer a.subRefreshMu.Unlock()
 	a.mu.RLock()
 	var targets []config.SubProvider
 	for _, p := range a.settings.SubProviders {
@@ -231,7 +293,9 @@ func (a *App) getCurrentCoreVersion(ctx context.Context) string {
 }
 
 func normalizeVer(s string) string {
-	return strings.TrimPrefix(strings.TrimSpace(s), "v")
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	s = strings.TrimSuffix(s, "-lean")
+	return s
 }
 
 func (a *App) handleCoreVersionGet(w http.ResponseWriter, r *http.Request) {
@@ -379,18 +443,34 @@ func buildCoreDownloadSources(assetURL, customMirror string) []coreDownloadSrc {
 	return out
 }
 
-const minStagingBytes = 26 * 1024 * 1024
+const minStagingBytes = 16 * 1024 * 1024
 
 func (a *App) coreStagingPath() (string, error) {
-	dir := "/var/tmp/zteplus-mihomo-core/.stage"
-	if strings.TrimSpace(os.Getenv("MIHOMO_STAGE_DIR")) != "" {
-		dir = os.Getenv("MIHOMO_STAGE_DIR")
+	cands := []string{
+		"/var/tmp/zteplus-mihomo-core/.stage",
+		filepath.Join(a.runDir, "cache", ".stage"),
+		"/tmp/mihomo-stage",
 	}
-	_ = os.MkdirAll(dir, 0o755)
-	if avail, err := dirFreeBytes(dir); err == nil && avail > 0 && avail < minStagingBytes {
-		return "", fmt.Errorf("临时暂存空间不足（可用 %.1f MB，需要约 26 MB 存放压缩包）", float64(avail)/1048576.0)
+	if envDir := strings.TrimSpace(os.Getenv("MIHOMO_STAGE_DIR")); envDir != "" {
+		cands = append([]string{envDir}, cands...)
 	}
-	return filepath.Join(dir, "mihomo.staging.gz"), nil
+	bestDir := ""
+	var bestFree uint64
+	for _, dir := range cands {
+		_ = os.MkdirAll(dir, 0o755)
+		avail, err := dirFreeBytes(dir)
+		if err != nil {
+			continue
+		}
+		if avail > bestFree {
+			bestFree = avail
+			bestDir = dir
+		}
+	}
+	if bestDir == "" || bestFree < minStagingBytes {
+		return "", fmt.Errorf("临时暂存空间不足（最大可用 %.1f MiB，存放压缩内核包至少需要 %.1f MiB）", float64(bestFree)/1048576.0, float64(minStagingBytes)/1048576.0)
+	}
+	return filepath.Join(bestDir, "mihomo.staging.gz"), nil
 }
 
 // stageAndValidateCoreGz saves an uploaded or downloaded .gz (or raw ARM64 ELF compressed on the fly)
@@ -545,44 +625,18 @@ func verifyELFAtPath(p string) (int64, error) {
 }
 
 func unpackGzToExecutable(gzPath, dstPath string) error {
-	f, err := os.Open(gzPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-
-	tmp := dstPath + ".part"
-	_ = os.Remove(tmp)
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, io.LimitReader(gz, 96<<20)); err != nil {
-		out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	_ = os.Chmod(tmp, 0o755)
-	return os.Rename(tmp, dstPath)
+	// Unpack via child helper that writes tmpfs pages in root memory cgroup so plugin cgroup usage stays low.
+	_, err := extractFileUnpackHelper(gzPath, dstPath, "gz")
+	return err
 }
 
 func (a *App) restoreBundledCore(dstPath string) error {
-	src := filepath.Join(a.pkgDir, "bin", "mihomo.xz")
-	_ = os.Remove(dstPath)
+	if err := a.extractBundledCoreFromPkg(dstPath); err == nil {
+		return nil
+	}
+	// Fallback to curl from running local mixed port is not needed; try pure Go file reader again after removing stale part.
 	_ = os.Remove(dstPath + ".part")
-	cmd := exec.Command("sh", "-c",
-		`for c in "xzcat" "xz -dc" "unxz -c" "busybox xzcat" "/lxc/lxclower/bin/busybox xzcat" "/bin/busybox xzcat"; do if $c < "$1" > "$2.part" 2>/dev/null && [ -s "$2.part" ]; then chmod 0755 "$2.part" && mv -f "$2.part" "$2" && exit 0; fi; done; rm -f "$2.part"; exit 1`,
-		"restore-core", src, dstPath)
-	return cmd.Run()
+	return a.extractBundledCoreFromPkg(dstPath)
 }
 
 // activateStagedCoreGz stops mihomo, deletes old ELF to free full tmpfs headroom, unpacks staged .gz,
@@ -590,8 +644,23 @@ func (a *App) restoreBundledCore(dstPath string) error {
 func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, error) {
 	defer os.Remove(stageGzPath)
 
+	// Pre-check raw ELF size inside staged .gz BEFORE touching the running mihomo process.
+	rawELFSize, verr := verifyGzippedARM64ELF(stageGzPath)
+	if verr != nil {
+		return "", fmt.Errorf("内核压缩包预校验失败：%w", verr)
+	}
+
 	curPath := a.getMihomoPath()
-	_ = os.MkdirAll(filepath.Dir(curPath), 0o755)
+	// If target directory cannot fit rawELFSize, migrate to a tmpfs directory that can.
+	targetPath := curPath
+	if err := ensureDirCapacityForBytes(filepath.Dir(curPath), uint64(rawELFSize)); err != nil {
+		altDir := a.pickLargestTmpfsDir(uint64(rawELFSize))
+		if altDir == "" {
+			return "", fmt.Errorf("内存盘剩余空间不足以容纳该内核（解压后约 %.1f MiB），已保留当前正常运行的内核。建议使用本插件内置/精简原生低内存内核（约 35 MiB）。", float64(rawELFSize)/1048576.0)
+		}
+		targetPath = filepath.Join(altDir, "mihomo")
+	}
+	_ = os.MkdirAll(filepath.Dir(targetPath), 0o755)
 
 	a.coreSwapMu.Lock()
 	a.stopCoreAndWait()
@@ -599,16 +668,20 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 	_ = os.Remove(curPath + ".stamp")
 	_ = os.Remove(curPath + ".bak")
 	_ = os.Remove(curPath + ".part")
-
-	if err := unpackGzToExecutable(stageGzPath, curPath); err != nil {
-		_ = a.restoreBundledCore(curPath)
-		a.coreSwapMu.Unlock()
-		return "", fmt.Errorf("解压替换新内核失败（已恢复内置内核）：%w", err)
+	if targetPath != curPath {
+		_ = os.Remove(targetPath)
+		_ = os.Remove(targetPath + ".part")
 	}
+
+	if err := unpackGzToExecutable(stageGzPath, targetPath); err != nil {
+		_ = a.restoreBundledCore(curPath)
+		a.setMihomoPath(curPath)
+		a.coreSwapMu.Unlock()
+		return "", fmt.Errorf("解压替换新内核失败（已恢复插件内置内核）：%w", err)
+	}
+	a.setMihomoPath(targetPath)
 	a.coreSwapMu.Unlock()
 
-	// Ensure supervisor is running and wakes immediately to launch the newly unpacked binary
-	// (covers slim-package bootstrap failures where core was absent at process start).
 	a.startSupervisor()
 	a.requestFastCoreRestart()
 
@@ -625,7 +698,7 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 		ver := a.getCurrentCoreVersion(ctx)
 		cancel()
 		if ver != "unknown" && ver != "" {
-			if expectedTag == "" || normalizeVer(ver) == normalizeVer(expectedTag) {
+			if expectedTag == "" || normalizeVer(ver) == normalizeVer(expectedTag) || strings.HasPrefix(normalizeVer(ver), normalizeVer(expectedTag)+"-") {
 				verifiedVer = ver
 				break
 			}
@@ -635,12 +708,46 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 		a.coreSwapMu.Lock()
 		a.stopCoreAndWait()
 		_ = a.restoreBundledCore(curPath)
+		a.setMihomoPath(curPath)
 		a.coreSwapMu.Unlock()
 		a.notifyIf("core_upgrade", "mihomo-core-rollback", "mihomo 内核升级已自动回滚",
 			fmt.Sprintf("新内核 %s 启动验证未通过，已自动恢复插件内置版本。", expectedTag), "warn", 0)
 		return "", fmt.Errorf("新版本内核启动异常，已自动恢复插件内置版本")
 	}
 	return verifiedVer, nil
+}
+
+func ensureDirCapacityForBytes(dir string, needBytes uint64) error {
+	avail, err := dirFreeBytes(dir)
+	if err != nil {
+		return err
+	}
+	if avail < needBytes+(8<<20) {
+		return fmt.Errorf("insufficient tmpfs space (avail=%.1f MiB, need=%.1f MiB)", float64(avail)/1048576.0, float64(needBytes+(8<<20))/1048576.0)
+	}
+	return nil
+}
+
+func (a *App) pickLargestTmpfsDir(needBytes uint64) string {
+	cands := []string{
+		"/var/tmp/zteplus-mihomo-core",
+		filepath.Join(a.runDir, "core-bin"),
+		"/tmp/mihomo-core",
+	}
+	best := ""
+	var bestAvail uint64
+	for _, d := range cands {
+		_ = os.MkdirAll(d, 0o755)
+		av, err := dirFreeBytes(d)
+		if err == nil && av > bestAvail {
+			bestAvail = av
+			best = d
+		}
+	}
+	if best != "" && bestAvail >= needBytes+(8<<20) {
+		return best
+	}
+	return ""
 }
 
 func (a *App) handleCoreVersionUpdate(w http.ResponseWriter, r *http.Request) {

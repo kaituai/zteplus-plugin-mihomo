@@ -127,6 +127,18 @@ func DefaultSceneRules() []SceneRuleSpec {
 			Enabled: false, Target: "PROXY",
 			Domains: []string{"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com"},
 		},
+		{
+			ID: "scene-game-direct", Name: "游戏平台直连（Steam/Epic/战网/主机）",
+			Desc:    "Steam、Epic、战网、Xbox、PlayStation、Switch 等游戏平台域名强制直连，保留原厂 FFE 硬件加速，避免游戏下载绕路。",
+			Enabled: false, Target: "DIRECT",
+			Domains: []string{
+				"steampowered.com", "steamcontent.com", "steamstatic.com", "steamcommunity.com", "steamserver.net",
+				"epicgames.com", "epicgamescdn.com", "unrealengine.com", "fortnite.com",
+				"battle.net", "blizzard.com", "xboxlive.com", "xboxservices.com", "xbox.com",
+				"playstation.net", "playstation.com", "sonyentertainmentnetwork.com",
+				"nintendo.net", "nintendo.com", "riotgames.com", "riotcdn.net",
+			},
+		},
 	}
 }
 
@@ -178,6 +190,12 @@ type SubProvider struct {
 	ExpireAt      int64     `json:"expire_at,omitempty"`
 }
 
+const (
+	SubUpdateModeAuto   = "auto"   // try direct first; if reset/timeout/blocked, retry through proxy channel
+	SubUpdateModeDirect = "direct" // direct only
+	SubUpdateModeProxy  = "proxy"  // always fetch through proxy channel
+)
+
 // Settings is persisted into RPKG_DATA_DIR/user_settings.json and merged over the host form file.
 type Settings struct {
 	CoreMode        string             `json:"core_mode"`
@@ -203,6 +221,9 @@ type Settings struct {
 	LANProxyUser    string             `json:"lan_proxy_user,omitempty"`
 	LANProxyPass    string             `json:"lan_proxy_pass,omitempty"`
 	ChainProxies    []ChainProxySpec   `json:"chain_proxies,omitempty"`
+	Favorites       []string           `json:"favorites,omitempty"`
+	SubUpdateMode   string             `json:"sub_update_mode,omitempty"`
+	SubUpdateGroup  string             `json:"sub_update_group,omitempty"`
 
 	// Legacy fields retained only for transparent one-time migration from v0.1.x.
 	LegacyProxyDomains  string `json:"proxy_domains,omitempty"`
@@ -226,6 +247,8 @@ func Default() Settings {
 		TCPConcurrent:  true,
 		UnifiedDelay:   true,
 		LANProxyPort:   7890,
+		SubUpdateMode:  SubUpdateModeAuto,
+		SubUpdateGroup: "PROXY",
 		Groups: []ProxyGroupSpec{
 			{
 				Name:     "PROXY",
@@ -237,9 +260,9 @@ func Default() Settings {
 			{
 				Name:      "AUTO-DELAY",
 				Type:      GroupTypeURLTest,
-				Use:       []string{"all-providers"},
+				Use:       nil,
 				URL:       "https://www.gstatic.com/generate_204",
-				Interval:  180,
+				Interval:  300,
 				Tolerance: 80,
 			},
 		},
@@ -475,6 +498,31 @@ func (s *Settings) Normalize() {
 	s.LANProxyUser = cleanCred(s.LANProxyUser)
 	s.LANProxyPass = cleanCred(s.LANProxyPass)
 
+	switch s.SubUpdateMode {
+	case SubUpdateModeAuto, SubUpdateModeDirect, SubUpdateModeProxy:
+	default:
+		s.SubUpdateMode = SubUpdateModeAuto
+	}
+	s.SubUpdateGroup = strings.TrimSpace(s.SubUpdateGroup)
+	if s.SubUpdateGroup == "" {
+		s.SubUpdateGroup = "PROXY"
+	}
+
+	// Normalize favorites (deduplicated, non-empty, bounded to 512 entries).
+	seenFav := map[string]bool{}
+	var favs []string
+	for _, f := range s.Favorites {
+		f = strings.TrimSpace(f)
+		if f != "" && !seenFav[f] {
+			seenFav[f] = true
+			favs = append(favs, f)
+			if len(favs) >= 512 {
+				break
+			}
+		}
+	}
+	s.Favorites = favs
+
 	// Normalize manual nodes (keep unique IDs and unique display names).
 	usedMNID := map[string]bool{}
 	usedMNName := map[string]bool{}
@@ -620,9 +668,20 @@ func (s *Settings) Normalize() {
 		s.DefaultTarget = "DIRECT"
 	}
 
-	// Normalize scene rules.
+	// Normalize scene rules: seed defaults on fresh install and append newly introduced built-in presets
+	// (e.g. scene-game-direct) to existing installations with Enabled=false so users can opt in with one click.
 	if s.SceneRules == nil {
 		s.SceneRules = DefaultSceneRules()
+	} else {
+		haveSCID := map[string]bool{}
+		for _, sc := range s.SceneRules {
+			haveSCID[sc.ID] = true
+		}
+		for _, preset := range DefaultSceneRules() {
+			if preset.ID == "scene-game-direct" && !haveSCID[preset.ID] {
+				s.SceneRules = append(s.SceneRules, preset)
+			}
+		}
 	}
 	seenSC := map[string]bool{}
 	var cleanSC []SceneRuleSpec

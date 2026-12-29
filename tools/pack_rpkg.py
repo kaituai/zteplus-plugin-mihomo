@@ -26,6 +26,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import ed25519_pure  # noqa: E402
+from build_lean_core import build_lean_core  # noqa: E402
 
 MIHOMO_VERSION = os.environ.get("MIHOMO_VERSION", "v1.19.36").strip() or "v1.19.36"
 MIHOMO_ASSET = f"mihomo-linux-arm64-{MIHOMO_VERSION}.gz"
@@ -232,17 +233,20 @@ def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = N
     stage["bin/companion.xz"] = xz_compress(companion_elf)
     print(f"[pack] companion raw={len(companion_elf):,} B -> xz={len(stage['bin/companion.xz']):,} B")
 
-    # Always prepare UPX pre-packed core (14.1 MiB vs 63 MiB raw) for compact tmpfs footprint.
-    upx_elf = ensure_upx_mihomo_elf()
+    # Bundle uncompressed low-memory lean ELF (no UPX: file-backed code pages stay reclaimable by kernel).
+    lean_elf = build_lean_core(MIHOMO_VERSION).read_bytes()
     if upx_gz_out is not None:
+        import io as _io
         upx_gz_out.parent.mkdir(parents=True, exist_ok=True)
-        upx_gz_out.write_bytes(gzip.compress(upx_elf, compresslevel=6))
-        print(f"[pack] slim bootstrap core -> {upx_gz_out} ({upx_gz_out.stat().st_size:,} bytes)")
+        _buf = _io.BytesIO()
+        with gzip.GzipFile(filename="", mode="wb", fileobj=_buf, compresslevel=9, mtime=0) as _gz:
+            _gz.write(lean_elf)
+        upx_gz_out.write_bytes(_buf.getvalue())
+        print(f"[pack] slim bootstrap lean core -> {upx_gz_out} ({upx_gz_out.stat().st_size:,} bytes)")
     if not skip_mihomo:
-        core_elf = upx_elf if not raw_core else ensure_mihomo_elf()
-        stage["bin/mihomo.xz"] = xz_compress(core_elf)
-        stage["bin/mihomo.version"] = (MIHOMO_VERSION + "\n").encode("utf-8")
-        print(f"[pack] mihomo    raw={len(core_elf):,} B -> xz={len(stage['bin/mihomo.xz']):,} B ({MIHOMO_VERSION}, {'raw' if raw_core else 'UPX'})")
+        stage["bin/mihomo.xz"] = xz_compress(lean_elf)
+        stage["bin/mihomo.version"] = (MIHOMO_VERSION + "-lean\n").encode("utf-8")
+        print(f"[pack] lean mihomo raw={len(lean_elf):,} B -> xz={len(stage['bin/mihomo.xz']):,} B ({MIHOMO_VERSION} lean, uncompressed ELF)")
 
     digests = {k: sha256_hex(v) for k, v in stage.items() if k != "manifest.json"}
     manifest["files"] = digests
@@ -291,7 +295,7 @@ def main() -> int:
     p.add_argument("--pub-out", type=Path, help="optional path to write publisher .pub file")
     p.add_argument("--slim", "--skip-mihomo", dest="skip_mihomo", action="store_true", help="build slim variant (~2.5 MiB) without bundled mihomo binary (downloads core on first start)")
     p.add_argument("--raw-core", action="store_true", default=True, help="bundle uncompressed official core (default, lowest runtime RAM)")
-    p.add_argument("--upx-core", action="store_true", help="opt-in: bundle UPX pre-packed core (not recommended due to higher anonymous RSS)")
+    p.add_argument("--upx-core", action="store_true", help=argparse.SUPPRESS)  # kept as ignored legacy flag; UPX is never bundled
     p.add_argument("--upx-gz-out", type=Path, help="also write UPX-compressed core .gz used by slim bootstrap download")
     args = p.parse_args()
     ensure_xz_tools()

@@ -11,15 +11,15 @@
 
   function ensureHostDialogStyles() {
     var hd = getHostDoc();
-    var existing = hd.getElementById('mihomo-dialog-css-v5');
+    var existing = hd.getElementById('mihomo-dialog-css-v6');
     if (existing) return;
-    ['mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4'].forEach(function (id) {
+    ['mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4', 'mihomo-dialog-css-v5'].forEach(function (id) {
       var old = hd.getElementById(id);
       if (old && old.parentNode) old.parentNode.removeChild(old);
     });
 
     var st = hd.createElement('style');
-    st.id = 'mihomo-dialog-css-v5';
+    st.id = 'mihomo-dialog-css-v6';
     st.textContent = [
       'dialog.mihomo-dlg{width:min(680px,calc(100vw - 32px))!important;max-width:none!important}',
       'dialog.mihomo-dlg.mihomo-wide{width:min(960px,calc(100vw - 32px))!important}',
@@ -143,6 +143,11 @@
       'dialog.mihomo-dlg .expand-btn{appearance:none;cursor:pointer;font:inherit;display:flex;align-items:center;justify-content:center;text-align:center;gap:6px;width:100%;padding:8px 14px;margin:0;border-radius:10px;border:1px dashed var(--line);background:transparent;font-size:12.5px;font-weight:550;color:var(--primary-text);box-sizing:border-box}',
       'dialog.mihomo-dlg .expand-chevron{width:15px;height:15px;flex:0 0 15px;display:inline-block}',
       '@media(max-width:760px){dialog.mihomo-dlg .tp-card-list,dialog.mihomo-dlg .tp-card-grid{grid-template-columns:1fr}dialog.mihomo-dlg .sub-list-head{flex-wrap:wrap}}',
+      'dialog.mihomo-dlg .sub-update-bar{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--inset)}',
+      'dialog.mihomo-dlg .sub-update-left{display:flex;flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap}',
+      'dialog.mihomo-dlg .sub-update-left select{width:auto!important;max-width:100%;margin:0}',
+      'dialog.mihomo-dlg .pick-only-checked{display:inline-flex!important;flex-direction:row!important;align-items:center;gap:6px;font-size:12.5px;color:var(--text);white-space:nowrap;cursor:pointer;margin:0;padding:4px 8px;border-radius:8px;background:var(--field)}',
+      'dialog.mihomo-dlg .pick-only-checked input[type=checkbox]{width:15px;height:15px;margin:0;flex-shrink:0}',
       '@media(max-width:720px){dialog.mihomo-dlg,dialog.mihomo-dlg.mihomo-wide,dialog.mihomo-dlg.mihomo-confirm{width:100%!important}dialog.mihomo-dlg .grid-2-form,dialog.mihomo-dlg .sub-grid-2{grid-template-columns:1fr}dialog.mihomo-dlg .flex-2-form{flex-direction:column}dialog.mihomo-dlg .pick-list{grid-template-columns:1fr}}'
     ].join('\n');
     hd.head.appendChild(st);

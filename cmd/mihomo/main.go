@@ -47,6 +47,7 @@ type App struct {
 	hostDNSPort    int
 	secret         string
 	httpPort       int
+	subFetchPort   int
 	redirPort      int
 	dnsPort        int
 	ctlPort        int
@@ -67,6 +68,7 @@ type App struct {
 	standby       *standbyHolder
 	wakeCh        chan struct{}
 	applyMu       sync.Mutex
+	subRefreshMu  sync.Mutex
 	plannedReload atomic.Bool
 
 	client      *engine.Client
@@ -82,6 +84,13 @@ type App struct {
 }
 
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "--core-unpack" {
+		os.Exit(runCoreUnpackHelper(os.Args[2:]))
+	}
+	runMainApp()
+}
+
+func runMainApp() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[mihomo] ")
 
@@ -106,6 +115,14 @@ func main() {
 		s.CoreMode = config.CoreModeRule
 	}
 
+	corePath := strings.TrimSpace(os.Getenv("MIHOMO_BIN"))
+	if corePath == "" {
+		coreDir := strings.TrimSpace(os.Getenv("MIHOMO_CORE_DIR"))
+		if coreDir == "" {
+			coreDir = "/var/tmp/zteplus-mihomo-core"
+		}
+		corePath = filepath.Join(coreDir, "mihomo")
+	}
 	a := &App{
 		configDir:      configDir,
 		dataDir:        dataDir,
@@ -115,6 +132,7 @@ func main() {
 		hostDNSPort:    envInt("RPKG_DNS_PORT", 0),
 		secret:         randomHex(16),
 		httpPort:       DefaultHTTPPort,
+		subFetchPort:   envInt("MIHOMO_SUB_FETCH_PORT", engine.DefaultSubFetchPort),
 		redirPort:      envInt("MIHOMO_REDIR_PORT", DefaultRedirPort),
 		dnsPort:        envInt("MIHOMO_DNS_PORT", DefaultDNSPort),
 		ctlPort:        DefaultControllerPort,
@@ -123,7 +141,7 @@ func main() {
 		lanBridge:      getenv("RPKG_LAN_BRIDGE", "br0"),
 		bundledCoreVer: getenv("MIHOMO_BUNDLED_VERSION", ""),
 		settings:       s,
-		mihomoPath:     getenv("MIHOMO_BIN", filepath.Join(runDir, "core-bin", "mihomo")),
+		mihomoPath:     corePath,
 	}
 	a.client = engine.NewClient(a.ctlPort, a.secret)
 	a.fw = &firewall.Manager{LanIface: a.lanBridge, RedirPort: a.redirPort}
@@ -163,6 +181,10 @@ func main() {
 	a.saveCurrentSettings()
 
 	bootstrapTarget := strings.TrimSpace(os.Getenv("MIHOMO_BOOTSTRAP_CORE"))
+	if bootstrapTarget != "" {
+		// Ensure companion's active mihomoPath points to the bootstrap target so supervisor starts it once downloaded.
+		a.setMihomoPath(bootstrapTarget)
+	}
 	coreMissing := false
 	if fi, err := os.Stat(a.getMihomoPath()); err != nil || fi.Size() < 10*1024*1024 {
 		coreMissing = true
@@ -339,8 +361,8 @@ func (a *App) superviseMihomo(ctx context.Context) {
 			"-f", filepath.Join(a.runDir, "config.yaml"),
 		}
 		cmd := exec.CommandContext(ctx, a.getMihomoPath(), args...)
-		// Isolate Go memory budgets: companion stays at 16MiB, mihomo core gets 72MiB inside 128MiB cgroup.
-		cmd.Env = replaceEnv(os.Environ(), "GOMEMLIMIT", getenv("MIHOMO_CORE_GOMEMLIMIT", "40MiB"))
+		// Companion keeps 12MiB GOMEMLIMIT; lean uncompressed mihomo core defaults to 64MiB soft heap limit inside 192MiB cgroup.
+		cmd.Env = replaceEnv(os.Environ(), "GOMEMLIMIT", getenv("MIHOMO_CORE_GOMEMLIMIT", "64MiB"))
 		cmd.Stdout = io.MultiWriter(os.Stdout, a.logBuf)
 		cmd.Stderr = io.MultiWriter(os.Stderr, a.logBuf)
 		cmd.SysProcAttr = sysProcAttr()
@@ -556,10 +578,12 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		}
 	}
 	opts := engine.BuildOptions{
-		ExtraProxies:  extra,
-		ReadyFileSubs: a.readySubProviderIDs(s.SubProviders),
-		HostDNSPort:   a.hostDNSPort,
-		LANIP:         a.lanIP,
+		ExtraProxies:   extra,
+		ReadyFileSubs:  a.readySubProviderIDs(s.SubProviders),
+		HostDNSPort:    a.hostDNSPort,
+		LANIP:          a.lanIP,
+		SubFetchPort:   a.subFetchPort,
+		SubUpdateGroup: s.SubUpdateGroup,
 	}
 	yamlBytes, comp, err := engine.BuildMihomoConfigWithOptions(s, manualOrdered, a.upstream, a.httpPort, a.redirPort, a.dnsPort, a.ctlPort, a.secret, opts)
 	if err != nil {

@@ -1,6 +1,6 @@
 # mihomo — ZTEPlus 智能分流代理插件
 
-面向中兴路由器 **ZTEPlus 2.0+（RPKG v1）** 的 mihomo 透明分流代理插件（ARM64）。内嵌官方 [`mihomo`（Clash.Meta）v1.19.36](https://github.com/MetaCubeX/mihomo) ARM64 内核，外覆纯 Go 守护伴侣与 ZTEPlus 原生风格可视化面板。
+面向中兴路由器 **ZTEPlus 2.0+（RPKG v1）** 的 mihomo 透明分流代理插件（ARM64）。内嵌基于官方 [`mihomo`（Clash.Meta）v1.19.36](https://github.com/MetaCubeX/mihomo) 源码构建的低内存原生未压缩 ARM64 内核（启用官方 `with_low_memory` 并裁剪路由器不用的 gVisor / Tailscale / ZeroTier / EasyTier / Naive 组件，构建脚本见 `tools/build_lean_core.py`），外覆纯 Go 守护伴侣与 ZTEPlus 原生风格可视化面板。
 
 ## 核心特性
 
@@ -28,20 +28,22 @@ mihomo 的外部控制器**不会**导出规则集条目明文（`GET /providers
 
 - **零外部端口暴露**：Web UI（`127.0.0.1:9119`，仅经 ZTEPlus 面板鉴权反代访问）、DNS（`127.0.0.1:1058`）与内部测速端口（`127.0.0.1:17890`）全部收口回环；透明 `redir-port: 7892` 受 `ZTEPLUS_PLUG_MIHOMO_GUARD` 保护。
 - **闪存保护与 `/Plugin >= 2.5 MiB` 红线**：MRS 规则缓存与测速/落地缓存只写入 tmpfs；订阅断电备份仅在内容哈希变化且闪存剩余 ≥ 4 MiB 时写入。
-- **双核亲和与内存隔离**：`cpu_affinity: "non_cpu0"`；伴侣 `GOMEMLIMIT=16MiB`、mihomo 内核 `72MiB`，安全运行在 `128 MiB` cgroup 内。
+- **双核亲和与内存隔离**：`cpu_affinity: "non_cpu0"`；插件 `memory_mb: 192` cgroup 配额，伴侣 `GOMEMLIMIT=12MiB`、低内存未压缩内核 `GOMEMLIMIT=64MiB`；延迟测速全局限并发 ≤ 6 且自动选优分组 `lazy: true`，避免百级订阅节点并发握手触发 OOM。
+- **订阅独立拉取通道**：内置回环专用监听器（`127.0.0.1:17892`，`proxy: SUB-UPDATE`），支持「自动（直连失败自动走代理分组）/ 仅直连 / 仅代理」三种订阅更新模式，不受 `GLOBAL` 全局模式影响，拉订阅无需开启全屋全局代理。
 
 ## 安装包版本选择（完整版 vs 精简版）
 
 每个正式 Release 同时发布两个相同 `id: "mihomo"` 的安装包（ZTEPlus 面板会根据 `/Plugin` 闪存剩余空间自动推荐）：
 
-- **`mihomo-arm64.rpkg`（完整离线版，约 17.6 MB）**：内置官方原版 `mihomo` ARM64 内核（解压到 96 MiB 独立内存盘 `${RPKG_RUNTIME_DIR}/core-bin/`），完全离线开箱即用、运行内存更低，适合首次安装或网络较差环境。
-- **`mihomo-arm64-slim.rpkg`（精简版，约 2.5 MB）**：只携带管理后台，首次启动时后台自动从优选加速通道拉取并校验官方原版 `mihomo` 内核到独立内存盘（`${RPKG_RUNTIME_DIR}/core-bin/`，96 MiB tmpfs）后运行。可节省约 16 MiB `/Plugin` 闪存空间，运行后与完整版功能完全一致。
+- **`mihomo-arm64.rpkg`（完整离线版，约 11.5 MiB）**：内置低内存原生未压缩 `mihomo` ARM64 内核（解压到 tmpfs 中约 35.1 MiB，自动选择空间充足的内存盘目录），完全离线开箱即用，适合首次安装或网络较差环境。
+- **`mihomo-arm64-slim.rpkg`（精简版，约 2.5 MiB）**：只携带管理后台，首次启动时后台自动从本仓库 Release 优选加速通道流式拉取并校验同版本低内存内核（边下载边解压，不在内存盘暂存额外压缩包）后运行。可节省约 9 MiB `/Plugin` 闪存空间，运行后与完整版内核完全一致。
+- **在线热升级说明**：内核设置页中的「在线热升级 / 上传本地内核」可拉取或上传上游官方内核（解压后约 60 MiB），在大内存路由器的 tmpfs 空间充足时可正常使用；512 MiB 小内存机型建议保持使用插件内置的低内存原生内核以获得最佳稳定性。
 
 ## 构建与校验
 
 ```bash
 go test ./...
-# 构建完整版
+# 构建完整版（自动通过 tools/build_lean_core.py 编译或复用缓存的低内存未压缩内核）
 python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg
 # 构建精简版
 python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg

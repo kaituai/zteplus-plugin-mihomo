@@ -104,6 +104,7 @@
   }
 
   var state = {
+    favoritesMap: {},
     currentTab: 'conns',
     groupsInfo: [],
     groupNames: [],

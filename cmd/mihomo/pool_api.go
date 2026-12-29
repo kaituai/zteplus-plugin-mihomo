@@ -189,8 +189,84 @@ func (a *App) handlePoolList(w http.ResponseWriter, r *http.Request) {
 	for _, g := range a.settings.Groups {
 		gnames = append(gnames, g.Name)
 	}
+	favs := append([]string(nil), a.settings.Favorites...)
 	a.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": entries, "groups": gnames})
+	if favs == nil {
+		favs = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": entries, "groups": gnames, "favorites": favs})
+}
+
+// handleFavoritesSave replaces the favorite node list (names or pool keys; unmatched ones are pruned).
+func (a *App) handleFavoritesSave(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Names []string `json:"names"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	entries, _ := a.computePoolEntries()
+	// Map both pool Key and raw display name -> canonical Key for stable matching across rename dedup.
+	byName := map[string]bool{}
+	for _, e := range entries {
+		byName[e.Key] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range req.Names {
+		n = strings.TrimSpace(n)
+		if n != "" && byName[n] && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(out) > 512 {
+		out = out[:512]
+	}
+	a.mu.Lock()
+	a.settings.Favorites = out
+	a.mu.Unlock()
+	a.saveCurrentSettings()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "favorites": out, "count": len(out)})
+}
+
+func (a *App) handleFavoritesToggle(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("节点名称不能为空"))
+		return
+	}
+	a.mu.Lock()
+	seen := map[string]bool{}
+	var next []string
+	wasPresent := false
+	for _, f := range a.settings.Favorites {
+		if f == name {
+			wasPresent = true
+			continue
+		}
+		if !seen[f] {
+			seen[f] = true
+			next = append(next, f)
+		}
+	}
+	if !wasPresent {
+		next = append(next, name)
+	}
+	a.settings.Favorites = next
+	out := append([]string(nil), next...)
+	a.mu.Unlock()
+	a.saveCurrentSettings()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "favorites": out, "favorited": !wasPresent})
 }
 
 // handlePoolAssign adds or removes explicit node memberships in a group WITHOUT clobbering group.Use subscriptions.

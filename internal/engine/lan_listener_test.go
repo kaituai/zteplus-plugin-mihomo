@@ -8,6 +8,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func nonLoopbackListeners(cfg map[string]any) []map[string]any {
+	lst, _ := cfg["listeners"].([]any)
+	var nonLoop []map[string]any
+	for _, item := range lst {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m["listen"] != "127.0.0.1" {
+			nonLoop = append(nonLoop, m)
+		}
+	}
+	return nonLoop
+}
+
 func TestLANSharedListenerSecurityAndAuth(t *testing.T) {
 	s := config.Default()
 	s.LANProxyEnabled = true
@@ -25,9 +40,8 @@ func TestLANSharedListenerSecurityAndAuth(t *testing.T) {
 		if err := yaml.Unmarshal(b, &cfg); err != nil {
 			t.Fatalf("yaml unmarshal: %v", err)
 		}
-		lst := cfg["listeners"].([]any)
-		if len(lst) != 1 {
-			t.Fatalf("unsafe LANIP %q must not produce LAN listener, got %d", badIP, len(lst))
+		if nl := nonLoopbackListeners(cfg); len(nl) != 0 {
+			t.Fatalf("unsafe LANIP %q must not produce non-loopback listener, got %v", badIP, nl)
 		}
 	}
 
@@ -38,11 +52,11 @@ func TestLANSharedListenerSecurityAndAuth(t *testing.T) {
 	}
 	var cfg map[string]any
 	_ = yaml.Unmarshal(b, &cfg)
-	lst := cfg["listeners"].([]any)
-	if len(lst) != 2 {
-		t.Fatalf("expected internal + lan listener, got %d", len(lst))
+	nl := nonLoopbackListeners(cfg)
+	if len(nl) != 1 {
+		t.Fatalf("expected exactly 1 non-loopback LAN listener, got %d", len(nl))
 	}
-	lanL := lst[1].(map[string]any)
+	lanL := nl[0]
 	if lanL["listen"] != "10.10.0.1" || lanL["type"] != "mixed" {
 		t.Fatalf("unexpected lan listener: %#v", lanL)
 	}
@@ -57,7 +71,54 @@ func TestLANSharedListenerSecurityAndAuth(t *testing.T) {
 	b2, _, _ := BuildMihomoConfigWithOptions(s, nil, "", 17890, 7892, 1058, 19097, "sec", BuildOptions{LANIP: "10.10.0.1"})
 	var cfg2 map[string]any
 	_ = yaml.Unmarshal(b2, &cfg2)
-	if len(cfg2["listeners"].([]any)) != 1 || !strings.Contains(string(b2), "listen: 127.0.0.1") {
+	if len(nonLoopbackListeners(cfg2)) != 0 || !strings.Contains(string(b2), "listen: 127.0.0.1") {
 		t.Fatalf("LAN listener must be off by default: %s", string(b2))
+	}
+}
+
+func TestSubUpdateListenerAndLowMemoryGroupDefaults(t *testing.T) {
+	s := config.Default()
+	s.SubUpdateGroup = "PROXY"
+	b, _, err := BuildMihomoConfigWithOptions(s, nil, "", 17890, 7892, 1058, 19097, "sec", BuildOptions{SubFetchPort: 17892, SubUpdateGroup: "PROXY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	_ = yaml.Unmarshal(b, &cfg)
+
+	groups := cfg["proxy-groups"].([]any)
+	var foundSubUpdate, foundAutoDelay bool
+	for _, g := range groups {
+		gm := g.(map[string]any)
+		switch gm["name"] {
+		case "SUB-UPDATE":
+			foundSubUpdate = true
+			if gm["type"] != "select" {
+				t.Fatalf("SUB-UPDATE must be select, got %v", gm["type"])
+			}
+		case "AUTO-DELAY":
+			foundAutoDelay = true
+			if gm["lazy"] != true {
+				t.Fatalf("AUTO-DELAY must default to lazy=true, got %v", gm["lazy"])
+			}
+		}
+	}
+	if !foundSubUpdate || !foundAutoDelay {
+		t.Fatalf("missing expected groups: sub=%v auto=%v", foundSubUpdate, foundAutoDelay)
+	}
+
+	lst := cfg["listeners"].([]any)
+	var foundSubListener bool
+	for _, l := range lst {
+		lm := l.(map[string]any)
+		if lm["port"] == 17892 {
+			foundSubListener = true
+			if lm["listen"] != "127.0.0.1" || lm["proxy"] != "SUB-UPDATE" {
+				t.Fatalf("sub-fetch listener must bind 127.0.0.1 and proxy SUB-UPDATE: %#v", lm)
+			}
+		}
+	}
+	if !foundSubListener {
+		t.Fatalf("sub-fetch listener not found in %v", lst)
 	}
 }

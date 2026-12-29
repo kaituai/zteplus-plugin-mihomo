@@ -12,14 +12,19 @@
   var pickChecked = {};
 
   function runAllDelaysSilent() {
-    var targets = state.groupsInfo.filter(function (g) { return g.name !== 'PROXY'; }).map(function (g) { return g.name; });
+    // Run groups SEQUENTIALLY (never Promise.all across multiple 100+ node groups!) to cap concurrent probes.
+    var targets = state.groupsInfo.filter(function (g) { return g.name !== 'PROXY' && (g.type === 'select' || g.type === 'fallback'); }).map(function (g) { return g.name; });
+    targets = targets.slice(0, 4);
     targets.push('PROXY');
-    var jobs = targets.map(function (gn) {
-      return MH.api('api/group/delay', { group: gn }).then(function (r) {
-        Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
-      }).catch(function () {});
+    var chain = Promise.resolve();
+    targets.forEach(function (gn) {
+      chain = chain.then(function () {
+        return MH.api('api/group/delay', { group: gn }).then(function (r) {
+          Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
+        }).catch(function () {});
+      });
     });
-    Promise.all(jobs).then(function () {
+    chain.then(function () {
       if (state.currentTab === 'proxy') renderGroups();
     });
   }
@@ -215,6 +220,28 @@
     MH.sync();
   }
 
+
+  function runSmallGroupsDelaysQuietly() {
+    var targets = [];
+    state.groupsInfo.forEach(function (g) {
+      var p = state.proxiesMap[g.name] || {};
+      var all = p.all || g.proxies || [];
+      if (g.name !== 'BENCH-SPEED' && all.length > 0 && all.length <= 30) targets.push(g.name);
+    });
+    targets = targets.slice(0, 4);
+    var chain = Promise.resolve();
+    targets.forEach(function (gn) {
+      chain = chain.then(function () {
+        return MH.api('api/group/delay', { group: gn }).then(function (r) {
+          Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
+        }).catch(function () {});
+      });
+    });
+    chain.then(function () {
+      if (state.currentTab === 'proxy') renderGroups();
+    });
+  }
+
   function loadGroups(autoTest) {
     return Promise.all([MH.loadProxiesOnly(), MH.hydrateProbeCaches()]).then(function (res) {
       var caches = res[1] || {};
@@ -223,7 +250,8 @@
       if (caches.exit && caches.exit.running) pollExitProbe();
       if (autoTest && !state.testedOnce && Object.keys(state.proxiesMap).length) {
         state.testedOnce = true;
-        runAllDelaysSilent();
+        // Delay 3s after first render and keep probes bounded to small groups only (<= 30 members).
+        setTimeout(function () { runSmallGroupsDelaysQuietly(); }, 3000);
       }
     }).catch(function () {
       $('groupList').innerHTML = '<div class="card"><div class="empty">正在等待 mihomo 内核就绪…</div></div>';
@@ -366,21 +394,24 @@
     if (!listEl) return;
     var gname = $('groupPickName').value;
     var q = ($('groupPickSearch').value || '').trim().toLowerCase();
+    var onlyChecked = !!( $('groupPickOnlyChecked') && $('groupPickOnlyChecked').checked );
     var html = '';
 
     // Allow selecting other proxy groups as nested members too (e.g. PROXY -> AUTO-DELAY).
     state.groupsInfo.forEach(function (g) {
       if (g.name === gname) return;
-      if (q && g.name.toLowerCase().indexOf(q) < 0 && '策略组'.indexOf(q) < 0) return;
       var ck = !!pickChecked[g.name];
+      if (onlyChecked && !ck) return;
+      if (q && g.name.toLowerCase().indexOf(q) < 0 && '策略组'.indexOf(q) < 0) return;
       html += '<label class="pick-item"><input type="checkbox" class="gp-item-chk" data-n="' + esc(g.name) + '" ' + (ck ? 'checked' : '') + '>' +
         '<span title="' + esc(g.name) + '"><b>' + esc(g.name) + '</b> <small class="muted">[策略组 · ' + esc(MH.groupTypeLabel(g.type)) + ']</small></span></label>';
     });
 
     state.poolItems.forEach(function (it) {
+      var ck = !!pickChecked[it.name];
+      if (onlyChecked && !ck) return;
       var hay = (it.name + ' ' + it.type + ' ' + it.server + ' ' + (it.tag || '') + ' ' + (it.source_name || '')).toLowerCase();
       if (q && hay.indexOf(q) < 0) return;
-      var ck = !!pickChecked[it.name];
       html += '<label class="pick-item"><input type="checkbox" class="gp-item-chk" data-n="' + esc(it.name) + '" ' + (ck ? 'checked' : '') + '>' +
         '<span title="' + esc(it.name) + '"><b>' + esc(it.name) + '</b> <small class="muted">[' + esc(it.type) + ' · ' + esc(it.tag || it.source_name) + ']</small></span></label>';
     });
@@ -406,13 +437,41 @@
     var g = null;
     state.groupsInfo.forEach(function (x) { if (x.name === gname) g = x; });
     if (!g) return;
-    MH.api('api/pool').then(function (res) {
+    Promise.all([MH.api('api/pool'), MH.api('api/providers')]).then(function (rs) {
+      var res = rs[0];
       state.poolItems = res.items || [];
+      state.groupNames = res.groups || state.groupNames;
       $('groupPickName').value = gname;
       $('groupPickSearch').value = '';
+      if ($('groupPickOnlyChecked')) $('groupPickOnlyChecked').checked = false;
       pickChecked = {};
+      // Collect currently effective members from live kernel group (includes filtered `use` members actually in group)
+      var liveG = state.proxiesMap[gname] || {};
+      var liveAll = liveG.all || [];
       (g.proxies || []).forEach(function (m) { if (m !== 'DIRECT') pickChecked[m] = true; });
+      var hasUse = !!(g.use && g.use.length);
+      if (hasUse && liveAll.length) {
+        // Pre-check currently effective nodes so user sees full picture, and on save lock to explicit selection only.
+        liveAll.forEach(function (m) {
+          var item = state.proxiesMap[m];
+          if (m === 'DIRECT' || m === 'REJECT' || (item && item.type === 'Selector')) return;
+          // Only pre-check concrete leaf nodes that exist in pool or explicit groups (avoid 155 hidden surprises: show count clearly).
+          pickChecked[m] = true;
+        });
+      }
+      var oc = $('groupPickOnlyChecked');
       MH.openHostModal('groupPickModal', '挑选分组成员：' + gname, true);
+      if (oc) oc.onchange = renderGroupPickList;
+      var hint = $('groupPickHint');
+      if (hint) {
+        if (hasUse) {
+          hint.innerHTML = '当前分组通过订阅关联包含 <b>' + liveAll.length + '</b> 个节点（已预勾选，勾选「仅看已勾选」可核对）。<b>保存后只保留你勾选的成员</b>并解除整订阅批量关联；若仍需保留订阅批量关联，请点「取消」改用「编辑」。';
+          hint.className = 'hint amber mb12';
+        } else {
+          hint.innerHTML = '勾选保存后，本分组将<b>只包含你勾选的节点与策略组</b>。勾选上方「仅看已勾选」可快速核对已选成员。';
+          hint.className = 'hint mb12';
+        }
+      }
       renderGroupPickList();
     }).catch(function (e) { MH.toast('读取节点池失败：' + e.message, 'err'); });
   }
@@ -517,7 +576,8 @@
         name: g.name,
         type: g.type || 'select',
         proxies: chosen,
-        use: g.use || [],
+        use: [],
+        clear_use: true,
         filter: g.filter || '',
         exclude_filter: g.exclude_filter || '',
         url: g.url || '',

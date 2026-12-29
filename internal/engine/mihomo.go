@@ -21,13 +21,16 @@ import (
 )
 
 const GroupSpeedBench = "BENCH-SPEED"
+const DefaultSubFetchPort = 17892
 
 // BuildOptions carries optional context when generating mihomo config.yaml.
 type BuildOptions struct {
-	ExtraProxies  map[string]nodes.Proxy // materialized pool nodes referenced by groups
-	ReadyFileSubs map[string]bool        // subscription IDs whose converted YAML exists on tmpfs
-	HostDNSPort   int                    // optional RPKG_DNS_PORT to guard against loops
-	LANIP         string                 // RPKG_LAN_IP for optional LAN explicit mixed listener
+	ExtraProxies   map[string]nodes.Proxy // materialized pool nodes referenced by groups
+	ReadyFileSubs  map[string]bool        // subscription IDs whose converted YAML exists on tmpfs
+	HostDNSPort    int                    // optional RPKG_DNS_PORT to guard against loops
+	LANIP          string                 // RPKG_LAN_IP for optional LAN explicit mixed listener
+	SubFetchPort   int                    // loopback-only mixed listener dedicated to subscription fetching
+	SubUpdateGroup string                 // target group selected inside SUB-UPDATE
 }
 
 // ValidateUpstreamDNS verifies that host-injected RPKG_UPSTREAM_DNS is a safe loopback address
@@ -103,10 +106,11 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		providers[p.ID] = map[string]any{
 			"type": "file",
 			"path": "./providers/" + p.ID + ".yaml",
+			// Disable independent provider-wide periodic health checks: url-test groups already test their own
+			// resolved members (with lazy=true), and standalone provider checks on 100+ nodes multiply memory spikes.
 			"health-check": map[string]any{
-				"enable":   true,
-				"url":      s.DelayTestURL,
-				"interval": 300,
+				"enable": false,
+				"lazy":   true,
 			},
 		}
 		activeProviderIDs = append(activeProviderIDs, p.ID)
@@ -224,8 +228,15 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 				u = s.DelayTestURL
 			}
 			item["url"] = u
-			item["interval"] = max(30, gs.Interval)
-			item["lazy"] = false
+			// Lazy=true prevents startup/idle periodic background storms across 100+ subscription nodes;
+			// tests run only when traffic actually uses the group or user clicks "测延迟".
+			item["lazy"] = true
+			interval := gs.Interval
+			if interval < 300 {
+				interval = 300
+			}
+			item["interval"] = interval
+			item["timeout"] = 5000
 			if gs.Type == config.GroupTypeURLTest {
 				tol := gs.Tolerance
 				if tol == 0 {
@@ -252,6 +263,29 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		"name":    "GLOBAL",
 		"type":    "select",
 		"proxies": globalMembers,
+	})
+
+	// Dedicated subscription-update selector (used by the loopback sub-fetch listener's `proxy` field).
+	subTarget := strings.TrimSpace(opts.SubUpdateGroup)
+	if subTarget == "" {
+		subTarget = "PROXY"
+	}
+	subCandidates := []string{"DIRECT", "PROXY"}
+	for _, gs := range s.Groups {
+		if gs.Name != "PROXY" && gs.Name != "SUB-UPDATE" {
+			subCandidates = appendUniqueStr(subCandidates, gs.Name)
+		}
+	}
+	subCandidates = appendUniqueStr(subCandidates, "DIRECT")
+	subProxies := subCandidates
+	if subTarget != "DIRECT" {
+		subProxies = append([]string{subTarget}, subCandidates...)
+		subProxies = appendUniqueStr(nil, subProxies...)
+	}
+	proxyGroups = append(proxyGroups, map[string]any{
+		"name":    "SUB-UPDATE",
+		"type":    "select",
+		"proxies": subProxies,
 	})
 
 	// Isolated benchmark group (used exclusively by companion loopback mixed-port traffic).
@@ -299,6 +333,22 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 			"listen": "127.0.0.1",
 			"udp":    false,
 		},
+	}
+	// Loopback-only listener dedicated to subscription fetching: `proxy: SUB-UPDATE` bypasses rule & GLOBAL
+	// mode matching so pulling subscriptions never drags LAN traffic into proxy or crashes the core.
+	subPort := opts.SubFetchPort
+	if subPort <= 0 {
+		subPort = DefaultSubFetchPort
+	}
+	if subPort != httpPort && subPort != redirPort {
+		listeners = append(listeners, map[string]any{
+			"name":   "sub-fetch-mixed",
+			"type":   "mixed",
+			"port":   subPort,
+			"listen": "127.0.0.1",
+			"udp":    false,
+			"proxy":  "SUB-UPDATE",
+		})
 	}
 	if s.LANProxyEnabled {
 		bindIP := net.ParseIP(strings.TrimSpace(opts.LANIP))

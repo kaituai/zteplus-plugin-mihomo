@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=79">
+  <link rel="stylesheet" href="style.css?v=80">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=79" defer></script>
-  <script src="modal.js?v=79" defer></script>
-  <script src="tab-conns.js?v=79" defer></script>
-  <script src="tab-groups.js?v=79" defer></script>
-  <script src="tab-nodes.js?v=79" defer></script>
-  <script src="tab-rules.js?v=79" defer></script>
-  <script src="tab-alert.js?v=79" defer></script>
-  <script src="tab-settings.js?v=79" defer></script>
-  <script src="tab-backup.js?v=79" defer></script>
-  <script src="tab-tools.js?v=79" defer></script>
-  <script src="app.js?v=79" defer></script>
+  <script src="core.js?v=80" defer></script>
+  <script src="modal.js?v=80" defer></script>
+  <script src="tab-conns.js?v=80" defer></script>
+  <script src="tab-groups.js?v=80" defer></script>
+  <script src="tab-nodes.js?v=80" defer></script>
+  <script src="tab-rules.js?v=80" defer></script>
+  <script src="tab-alert.js?v=80" defer></script>
+  <script src="tab-settings.js?v=80" defer></script>
+  <script src="tab-backup.js?v=80" defer></script>
+  <script src="tab-tools.js?v=80" defer></script>
+  <script src="app.js?v=80" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -207,7 +207,8 @@
             <button type="button" class="btn" id="btnOpenSubList">订阅源<span class="count-pill" id="subCountPill">0</span></button>
             <button type="button" class="btn" id="btnOpenManualList">手动节点<span class="count-pill" id="manualCountPill">0</span></button>
             <button type="button" class="btn" id="btnRefreshAllSubs" title="拉取并万能解析所有启用中的订阅源">更新订阅</button>
-            <button type="button" class="btn" id="btnPoolDelayAll">全池测速</button>
+            <button type="button" class="btn" id="btnPoolDelayAll" title="对当前筛选结果限并发测速（最多 6 并发，保护路由器内存），测完自动按延迟从低到高排序">全池测速</button>
+            <button type="button" class="btn" id="btnFavDelay" title="只对已收藏 ★ 节点进行限并发测速">收藏测速</button>
             <button type="button" class="btn" id="btnPoolHealth" title="检测重复冗余节点与连续超时失效节点，支持一键清理">节点体检</button>
             <button type="button" class="btn ghost" id="btnReloadPool">刷新</button>
           </div>
@@ -216,13 +217,15 @@
         <div class="toolbar-row pool-filter-bar mb12">
           <select id="poolSourceFilter" data-mini="1" style="width:176px">
             <option value="all">全部来源</option>
+            <option value="__fav">★ 仅看收藏节点</option>
           </select>
           <select id="poolProtoFilter" data-mini="1" style="width:162px">
             <option value="all">全部协议</option>
           </select>
-          <select id="poolSortBy" data-mini="1" style="width:116px">
+          <select id="poolSortBy" data-mini="1" style="width:132px">
             <option value="name">按名称</option>
-            <option value="delay">按延迟</option>
+            <option value="delay">按延迟 (低到高)</option>
+            <option value="fav">收藏优先</option>
           </select>
           <input id="poolSearch" class="grow pool-search-input" placeholder="搜索节点名、标签或地址">
         </div>
@@ -237,6 +240,7 @@
             <input id="poolBatchNewGroup" placeholder="或新分组名" maxlength="32">
             <button type="button" class="btn primary" id="btnPoolBatchAdd">加入分组</button>
             <button type="button" class="btn" id="btnPoolBatchRemove">移出分组</button>
+            <button type="button" class="btn" id="btnPoolBatchFav" title="将勾选的节点全部加入收藏 ★">收藏勾选</button>
           </div>
         </div>
 
@@ -245,7 +249,7 @@
             <thead>
               <tr>
                 <th style="width:32px"></th>
-                <th>节点名称 / 地址</th>
+                <th style="width:38px;text-align:center">★</th><th>节点名称 / 地址</th>
                 <th class="col-nowrap">协议 / 标签</th>
                 <th class="col-nowrap">延迟</th>
                 <th>已加入分组（点 × 移出）</th>
@@ -347,6 +351,7 @@
           </div>
           <div class="head-actions">
             <button type="button" class="btn" id="btnAddCustomScene">+ 新建场景</button>
+            <button type="button" class="btn" id="btnSceneGameDirect" title="将 Steam / Epic / 战网 / Xbox / PlayStation / Switch 等游戏平台域名强制设为直连，保留原厂 FFE 硬件加速">游戏平台直连</button>
             <button type="button" class="btn primary" id="btnSceneSetup" title="自动创建「PLAY-低延迟」与「下载加速」分组并开启对应场景">一键启用 Play 分离</button>
           </div>
         </div>
@@ -730,6 +735,19 @@
         <span class="mini-muted sub-list-desc">支持 mihomo 全协议订阅源（Clash / Clash.Meta YAML 原生保留全部协议字段，Base64 与分享链接列表同样支持 VLESS、VMess、SS、SSR、Trojan、Hy1/Hy2、TUIC、AnyTLS、Mieru、Snell、SSH、WireGuard 等）。</span>
         <button type="button" class="btn primary sub-list-add-btn" id="btnAddSubFromList">+ 添加订阅源</button>
       </div>
+      <div class="sub-update-bar mb12">
+        <div class="sub-update-left">
+          <span class="sm" style="font-weight:600;white-space:nowrap">订阅更新通道</span>
+          <select id="subUpdateModeSel" data-mini="1" style="width:205px">
+            <option value="auto">自动（直连失败自动走代理）</option>
+            <option value="direct">仅直连（不走代理）</option>
+            <option value="proxy">仅走代理分组拉取</option>
+          </select>
+          <select id="subUpdateGroupSel" data-mini="1" style="width:150px" title="拉取订阅使用的代理分组"></select>
+          <button type="button" class="btn mini-btn" id="btnSaveSubUpdateMode">保存通道</button>
+        </div>
+        <span class="mini-muted" style="line-height:1.5">直连被重置/超时时自动改用代理分组拉取；只作用于订阅下载，无需开启全局代理。</span>
+      </div>
       <div id="subCardsGrid" class="sub-grid-2" style="margin-bottom:6px">
         <div class="empty">加载订阅源中…</div>
       </div>
@@ -757,7 +775,7 @@
       <label class="fld">自动更新间隔（小时）
         <input id="subModalInterval" type="number" min="1" max="720" value="24">
       </label>
-      <p class="hint blue">保存后立即在后台拉取解析并自动注入代理池与关联了此订阅的策略组。</p>
+      <p class="hint blue">保存后立即按「订阅更新通道」拉取解析（默认直连失败自动走代理分组）。若返回 HTTP 404 / 401 / 403，通常说明订阅链接路径失效或字符抄错（如 O 与 0），请先在机场后台重新复制。</p>
       <div class="actions mt12">
         <button type="button" class="btn" data-dlg-cancel>取消</button>
         <button type="button" class="btn primary" id="btnConfirmSubModal">保存订阅</button>
@@ -881,7 +899,9 @@
         <input id="groupPickSearch" class="grow" placeholder="搜索节点名、协议、服务器或订阅标签">
         <button type="button" class="btn" id="btnGroupPickAll">全选筛选结果</button>
         <button type="button" class="btn ghost" id="btnGroupPickNone">清空勾选</button>
+        <label class="pick-only-checked" title="勾选后列表只显示已选中的节点，方便核对"><input type="checkbox" id="groupPickOnlyChecked"> 仅看已勾选</label>
       </div>
+      <p class="hint mb12" id="groupPickHint">勾选保存后，本分组将<b>只包含你勾选的节点与策略组</b>（自动解除未勾选的订阅批量关联）。如需重新引入整个订阅，可在「编辑」中重新勾选订阅源。</p>
       <div id="groupPickList" class="pick-list"></div>
       <div class="actions between mt12">
         <span class="muted sm" id="groupPickCount" style="margin-right:auto">已选 0 条</span>

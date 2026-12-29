@@ -75,6 +75,9 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/providers/update", a.handleProvidersUpdate)
 	mux.HandleFunc("POST /api/providers/healthcheck", a.handleProvidersHealthcheck)
 	mux.HandleFunc("GET /api/pool", a.handlePoolList)
+	mux.HandleFunc("POST /api/pool/favorites", a.handleFavoritesSave)
+	mux.HandleFunc("POST /api/pool/favorites/toggle", a.handleFavoritesToggle)
+	mux.HandleFunc("POST /api/pool/delay", a.handlePoolDelayBatch)
 	mux.HandleFunc("POST /api/pool/assign", a.handlePoolAssign)
 	mux.HandleFunc("POST /api/pool/manual/add", a.handleManualAdd)
 	mux.HandleFunc("POST /api/pool/manual/upsert", a.handleManualUpsert)
@@ -577,7 +580,7 @@ func (a *App) handleGroupDelay(w http.ResponseWriter, r *http.Request) {
 	a.mu.RUnlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	delays, err := a.client.GroupDelay(ctx, req.Group, testURL, 5000)
+	delays, err := a.boundedGroupDelay(ctx, req.Group, testURL, 5000)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
@@ -1333,6 +1336,7 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range req.Providers {
 		p := &req.Providers[i]
+		// Preserve NodeCount from prior state unless URL changed, AND detect newly added subscriptions.
 		if old, ok := prev[p.ID]; ok && old.URL == strings.TrimSpace(p.URL) {
 			p.UpdatedAt = old.UpdatedAt
 			p.NodeCount = old.NodeCount
@@ -1346,11 +1350,23 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 	a.settings.SubProviders = req.Providers
 	a.settings.Normalize()
 	subs := append([]config.SubProvider(nil), a.settings.SubProviders...)
+	// Only trigger a synchronous reload + full subscription pull when membership/URLs actually changed;
+	// simple tag edits or toggles already apply via applyEngine and pull only newly added/changed IDs below.
+	var needPullIDs []string
+	for _, sp := range subs {
+		if !sp.Enabled || strings.TrimSpace(sp.URL) == "" {
+			continue
+		}
+		old, existed := prev[sp.ID]
+		if !existed || old.URL != sp.URL {
+			needPullIDs = append(needPullIDs, sp.ID)
+		}
+	}
 	a.mu.Unlock()
 	a.cleanupDeletedSubCaches(subs)
 	a.saveCurrentSettings()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	err := a.applyEngine(ctx)
 	cancel()
 	if err != nil {
@@ -1358,19 +1374,30 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go func() {
-		a.refreshSubscriptions("")
-	}()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if len(needPullIDs) > 0 {
+		go func(ids []string) {
+			for _, id := range ids {
+				a.refreshSubscriptions(id)
+			}
+		}(needPullIDs)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pulling": len(needPullIDs)})
 }
 
 func (a *App) handleProvidersUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct{ ID string }
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	id := strings.TrimSpace(req.ID)
+	// Non-blocking guard so frontend double-clicks / retry loops never queue parallel refreshes.
+	if !a.subRefreshMu.TryLock() {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "already_running": true, "message": "订阅拉取任务正在进行中，请稍候…"})
+		return
+	}
+	a.subRefreshMu.Unlock()
 	go func(id string) {
 		a.refreshSubscriptions(id)
-	}(strings.TrimSpace(req.ID))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已开始拉取并万能解析订阅（支持 Clash YAML / Base64 / 分享链接），完成后自动热生效"})
+	}(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已开始拉取订阅（直连失败将自动尝试订阅更新通道），完成后自动热生效"})
 }
 
 func (a *App) handleProvidersHealthcheck(w http.ResponseWriter, r *http.Request) {
@@ -1406,6 +1433,8 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 		"lan_proxy_user":     a.settings.LANProxyUser,
 		"lan_proxy_has_pass": a.settings.LANProxyPass != "",
 		"lan_ip":             a.lanIP,
+		"sub_update_mode":    a.settings.SubUpdateMode,
+		"sub_update_group":   a.settings.SubUpdateGroup,
 		"build_id":           buildID,
 	})
 }
@@ -1425,6 +1454,8 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		LANProxyUser      *string             `json:"lan_proxy_user"`
 		LANProxyPass      *string             `json:"lan_proxy_pass"`
 		ClearLANProxyAuth bool                `json:"clear_lan_proxy_auth"`
+		SubUpdateMode     string              `json:"sub_update_mode"`
+		SubUpdateGroup    string              `json:"sub_update_group"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1474,6 +1505,17 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.DelayTestURL) != "" && a.settings.DelayTestURL != strings.TrimSpace(req.DelayTestURL) {
 		a.settings.DelayTestURL = strings.TrimSpace(req.DelayTestURL)
+		needReload = true
+	}
+	if req.SubUpdateMode != "" && a.settings.SubUpdateMode != req.SubUpdateMode {
+		switch req.SubUpdateMode {
+		case config.SubUpdateModeAuto, config.SubUpdateModeDirect, config.SubUpdateModeProxy:
+			a.settings.SubUpdateMode = req.SubUpdateMode
+		}
+		// Only affects companion fetch preference; no core config reload required unless group target changed.
+	}
+	if strings.TrimSpace(req.SubUpdateGroup) != "" && a.settings.SubUpdateGroup != strings.TrimSpace(req.SubUpdateGroup) {
+		a.settings.SubUpdateGroup = strings.TrimSpace(req.SubUpdateGroup)
 		needReload = true
 	}
 	if req.CoreMirrorURL != nil {

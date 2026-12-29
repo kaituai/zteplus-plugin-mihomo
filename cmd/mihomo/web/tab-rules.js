@@ -1136,6 +1136,20 @@
       saveSceneRules(true);
     };
 
+    var btnGame = $('btnSceneGameDirect');
+    if (btnGame) {
+      btnGame.onclick = function () {
+        btnGame.disabled = true;
+        MH.api('api/scene-rules/setup', { preset: 'game' }).then(function () {
+          MH.toast('已开启「游戏平台直连」场景：Steam / Epic / 战网 / 主机游戏域名直连，保留原厂硬件加速', 'ok');
+          loadRules();
+          if (MH.refreshOverview) MH.refreshOverview();
+        }).catch(function (e) { MH.toast('开启失败：' + e.message, 'err'); }).finally(function () {
+          btnGame.disabled = false;
+        });
+      };
+    }
+
     $('btnSceneSetup').onclick = function () {
       var btn = $('btnSceneSetup');
       btn.disabled = true; btn.textContent = '正在创建分组并启用…';
