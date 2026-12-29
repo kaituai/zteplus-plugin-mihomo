@@ -136,6 +136,10 @@ func (a *App) runBandwidthAutoLoop(ctx context.Context) {
 }
 
 func (a *App) evaluateBandwidthAutoGroups(ctx context.Context) {
+	a.evaluateBandwidthAutoGroupsForce(ctx, false)
+}
+
+func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) {
 	a.mu.RLock()
 	var enabledGroups []config.ProxyGroupSpec
 	mode := a.settings.CoreMode
@@ -204,19 +208,23 @@ func (a *App) evaluateBandwidthAutoGroups(ctx context.Context) {
 			leaf, leafErr := a.client.GetGroupNow(probeCtx, cur)
 			cancel()
 			if leafErr == nil && leaf != "" {
-				// cur is a nested group (like PROXY -> AUTO-DELAY). Only switch away from nested group if leaf itself is dead.
-				leafScore := scores[leaf]
-				if leafScore == 0 {
-					leafScore = 1 // treat unmeasured leaf cautiously: only switch on explicit timeout below
+				leafCtx, leafCancel := context.WithTimeout(ctx, 12*time.Second)
+				a.benchSlotMu.Lock()
+				leafKbps, lerr := a.client.ProbeSingleThroughput(leafCtx, a.httpPort, leaf)
+				a.benchSlotMu.Unlock()
+				leafCancel()
+				if lerr != nil || leafKbps <= 0 || (leafKbps < 0.6*bestScore && bestScore >= 2*leafKbps) {
+					if force || holdElapsed >= 2*time.Minute || lerr != nil {
+						shouldSwitch = true
+						reason = fmt.Sprintf("当前链路 %s → %s 带宽仅 %.0f KB/s，自动切换至高速节点 %s (%.0f KB/s)", g.Name, leaf, leafKbps, bestNode, bestScore)
+					}
 				}
-				_ = leafScore
-				continue
 			}
 
 			if curScore <= 0 {
 				shouldSwitch = true
 				reason = fmt.Sprintf("当前节点 %s 不可用，自动切至高速节点 %s (%.0f KB/s)", cur, bestNode, bestScore)
-			} else if bestScore >= 2*curScore && bestScore > 1.5*curScore+100 && curScore < 0.6*bestScore && holdElapsed >= 5*time.Minute {
+			} else if bestScore >= 2*curScore && bestScore > 1.5*curScore+100 && curScore < 0.6*bestScore && (force || holdElapsed >= 5*time.Minute) {
 				shouldSwitch = true
 				reason = fmt.Sprintf("当前节点 %s 带宽 %.0f KB/s 明显低于最快节点 %s (%.0f KB/s)，自动切换", cur, curScore, bestNode, bestScore)
 			}
@@ -279,7 +287,7 @@ func (a *App) handleGroupBandwidthAuto(w http.ResponseWriter, r *http.Request) {
 		a.applyEngineNoError()
 	}
 
-	go a.evaluateBandwidthAutoGroups(context.Background())
+	go a.evaluateBandwidthAutoGroupsForce(context.Background(), true)
 
 	a.bwAutoJob.mu.Lock()
 	defer a.bwAutoJob.mu.Unlock()
