@@ -660,6 +660,7 @@ func (a *App) handleBenchmark(w http.ResponseWriter, r *http.Request) {
 		best, results, details, berr := a.client.BenchmarkThroughputDetailed(ctx, candidates, testURL)
 		a.benchSlotMu.Unlock()
 		a.benchJob.mu.Lock()
+		// Replace Results/Details with fresh per-run values (merge across tested nodes only, and keep Best consistent with fresh run!)
 		if a.benchJob.Results == nil {
 			a.benchJob.Results = map[string]float64{}
 		}

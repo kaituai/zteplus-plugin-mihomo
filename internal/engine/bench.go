@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"time"
 )
 
@@ -25,50 +24,45 @@ func (c *Client) BenchmarkThroughputDetailed(ctx context.Context, nodeNames []st
 	}
 	results = map[string]float64{}
 	details = map[string]string{}
-	type cand struct {
-		name  string
-		delay int
-	}
-	cands := make([]cand, len(nodeNames))
-	for i, n := range nodeNames {
-		d, derr := c.ProxyDelay(ctx, n, "https://www.gstatic.com/generate_204", 5000)
-		if derr != nil || d <= 0 {
-			d = 99999
-		}
-		cands[i] = cand{name: n, delay: d}
-	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].delay < cands[j].delay })
-	maxTest := 8
-	if len(cands) < maxTest {
-		maxTest = len(cands)
-	}
-	testList := make([]string, 0, maxTest)
-	for _, cd := range cands[:maxTest] {
-		testList = append(testList, cd.name)
+
+	// Measure ALL candidates in the group directly (no slow serial pre-delay filter that could exhaust ctx).
+	maxTest := len(nodeNames)
+	if maxTest > 12 {
+		maxTest = 12
 	}
 
 	proxyURL, _ := url.Parse("http://127.0.0.1:17890")
 	bestMbps := -1.0
-	for _, name := range testList {
-		select {
-		case <-ctx.Done():
+	for i := 0; i < maxTest; i++ {
+		name := nodeNames[i]
+		if ctx.Err() != nil {
 			return best, results, details, ctx.Err()
-		default:
 		}
-		if err := c.SelectProxy(ctx, GroupSpeedBench, name); err != nil {
+
+		// Give each node its own fresh 20s budget independent of outer timeout pressure.
+		nCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		// Clear any keep-alive pooled connections so the next node opens a fresh tunnel via BENCH-SPEED!
+		c.HTTP.CloseIdleConnections()
+		if err := c.SelectProxy(nCtx, GroupSpeedBench, name); err != nil {
+			cancel()
+			log.Printf("[engine] SelectProxy BENCH-SPEED -> %s failed: %v", name, err)
 			results[name] = 0
-			details[name] = "切换测速通道失败"
+			details[name] = "切换测速通道失败: " + err.Error()
 			continue
 		}
-		time.Sleep(200 * time.Millisecond)
-		mbps, kbps, bytesGot, secs, derr := measureOne(ctx, proxyURL, testURL)
+		time.Sleep(250 * time.Millisecond)
+
+		mbps, kbps, bytesGot, secs, derr := measureOne(nCtx, proxyURL, testURL)
+		cancel()
+		c.HTTP.CloseIdleConnections()
+
 		results[name] = mbps
 		if derr != nil && bytesGot < 16*1024 {
 			details[name] = derr.Error()
 		} else {
 			details[name] = fmt.Sprintf("%.0f KB/s (%.2f Mbps)", kbps, mbps)
 		}
-		log.Printf("[engine] throughput %s -> %.2f Mbps (%d bytes in %.2fs, err=%v)", name, mbps, bytesGot, secs, derr)
+		log.Printf("[engine] throughput %s -> %.2f Mbps (%.0f KB/s, %d bytes in %.2fs, err=%v)", name, mbps, kbps, bytesGot, secs, derr)
 		if mbps > bestMbps {
 			bestMbps = mbps
 			best = name
@@ -78,15 +72,21 @@ func (c *Client) BenchmarkThroughputDetailed(ctx context.Context, nodeNames []st
 }
 
 func measureOne(ctx context.Context, proxyURL *url.URL, testURL string) (mbps float64, kbps float64, total int64, secs float64, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	tr := &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	tr := &http.Transport{
+		Proxy:               http.ProxyURL(proxyURL),
+		DisableKeepAlives:   true, // CRITICAL: never reuse previous node's proxy tunnel!
+		TLSHandshakeTimeout: 6 * time.Second,
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr}
 	start := time.Now()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, testURL, nil)
+	req.Header.Set("Connection", "close")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-	req.Header.Set("Range", "bytes=0-1048575")
+	req.Header.Set("Range", "bytes=0-2097151") // request up to 2 MiB so fast nodes show true ceiling
 	resp, err := client.Do(req)
 	if err != nil {
 		msg := err.Error()
@@ -100,11 +100,12 @@ func measureOne(ctx context.Context, proxyURL *url.URL, testURL string) (mbps fl
 		return 0, 0, 0, time.Since(start).Seconds(), fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	buf := make([]byte, 32*1024)
-	const maxBytes = 1024 * 1024
+	const maxBytes = 2 * 1024 * 1024
 	for total < maxBytes {
 		n, rerr := resp.Body.Read(buf)
 		total += int64(n)
-		if total >= 256*1024 && time.Since(start) >= 5*time.Second {
+		// Stop after >=3s and >=256 KiB to get a stable sustained reading
+		if total >= 256*1024 && time.Since(start) >= 3*time.Second {
 			break
 		}
 		if rerr != nil {
