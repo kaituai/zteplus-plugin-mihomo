@@ -91,9 +91,16 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/scene-rules/save", a.handleSceneRulesSave)
 	mux.HandleFunc("POST /api/scene-rules/setup", a.handleScenePresetSetup)
 	mux.HandleFunc("GET /api/rule-providers", a.handleRuleProvidersGet)
+	mux.HandleFunc("GET /api/rule-providers/list", a.handleRuleProvidersList)
 	mux.HandleFunc("POST /api/rule-providers/save", a.handleRuleProvidersSave)
 	mux.HandleFunc("POST /api/rule-providers/preset", a.handleRuleProvidersPreset)
 	mux.HandleFunc("POST /api/rule-providers/refresh", a.handleRuleProvidersRefresh)
+	mux.HandleFunc("POST /api/rule-providers/reset", a.handleRuleProvidersReset)
+	mux.HandleFunc("GET /api/rule-provider/entries", a.handleRuleProviderEntries)
+	mux.HandleFunc("POST /api/rule-provider/edit", a.handleRuleProviderEdit)
+	mux.HandleFunc("POST /api/rule-provider/update", a.handleRuleProviderUpdate)
+	mux.HandleFunc("GET /api/backup/overview", a.handleBackupOverview)
+	mux.HandleFunc("POST /api/settings/reset", a.handleSettingsReset)
 
 	// Live connections & core logs
 	mux.HandleFunc("GET /api/connections", a.handleConnectionsWithRates)

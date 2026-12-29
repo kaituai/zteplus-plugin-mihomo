@@ -1,4 +1,4 @@
-/* Tab 4: Routing Rules (Fake-IP Flush + Per-Device Policies + Drag/Pin Custom Rules + Clash Batch Import + Scenes + MRS) */
+/* Tab: 分流规则（优先级链路 + 兜底策略 + 设备/自定义/场景/MRS 长条列表 + 折叠分页） */
 (function () {
   'use strict';
   var MH = window.MH;
@@ -21,6 +21,17 @@
     global: { label: '整机全代理', cls: 'blue', desc: '除局域网内网外，该设备全部外网流量走指定分组（自动开启 SNI 防污染重写与 QUIC 回退）。' }
   };
 
+  var HEAD_COUNT = 3;   // 折叠状态默认露出的条数
+  var PAGE_SIZE = 10;   // 展开后每页条数
+
+  // 每个区块独立的折叠 / 分页状态
+  var view = {
+    rules: { collapsed: true, page: 0 },
+    devices: { collapsed: true, page: 0 },
+    scenes: { collapsed: true, page: 0 },
+    rp: { collapsed: true, page: 0 }
+  };
+
   var dragSrcIdx = -1;
 
   function saveRulesQuiet(showMsg) {
@@ -32,7 +43,154 @@
     }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
   }
 
-  // ---- Per-Device Policies ----
+  // ---------------------------------------------------------------- 通用长条分页
+  /**
+   * 渲染一个「长条列表 + 折叠 + 分页」区块。
+   * rows 为 [{ idx, html }]，idx 是原始数组下标，保证排序/编辑命中正确元素。
+   */
+  function renderBlock(listSel, pagerSel, v, rows, emptyHtml) {
+    var listEl = $(listSel);
+    var pagerEl = $(pagerSel);
+    if (!listEl) return;
+
+    var shown;
+    if (v.collapsed) {
+      shown = rows.slice(0, HEAD_COUNT);
+    } else {
+      var pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+      if (v.page > pages - 1) v.page = pages - 1;
+      if (v.page < 0) v.page = 0;
+      shown = rows.slice(v.page * PAGE_SIZE, v.page * PAGE_SIZE + PAGE_SIZE);
+    }
+
+    listEl.innerHTML = shown.map(function (r) { return r.html; }).join('') ||
+      '<div class="empty">' + (emptyHtml || '暂无内容') + '</div>';
+
+    if (!pagerEl) return;
+    if (rows.length <= HEAD_COUNT) {
+      pagerEl.innerHTML = '';
+      return;
+    }
+
+    if (v.collapsed) {
+      pagerEl.innerHTML = '<button type="button" class="expand-btn" data-act="expand">' +
+        '<span class="expand-icon">⌄</span>展开其余 ' + (rows.length - HEAD_COUNT) + ' 项（共 ' + rows.length + ' 项）</button>';
+    } else {
+      var np = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+      var nav = '';
+      if (np > 1) {
+        nav = '<span class="pager-info">第 ' + (v.page + 1) + ' / ' + np + ' 页 · 共 ' + rows.length + ' 项</span>' +
+          '<span class="pager-nav">' +
+          '<button type="button" class="pg-btn" data-act="page" data-page="' + (v.page - 1) + '" ' + (v.page === 0 ? 'disabled' : '') + '>‹</button>' +
+          pageNumbers(v.page, np) +
+          '<button type="button" class="pg-btn" data-act="page" data-page="' + (v.page + 1) + '" ' + (v.page >= np - 1 ? 'disabled' : '') + '>›</button>' +
+          '</span>';
+      } else {
+        nav = '<span class="pager-info">共 ' + rows.length + ' 项</span>';
+      }
+      nav += '<button type="button" class="pg-btn ghost" data-act="collapse">收起 ⌃</button>';
+      pagerEl.innerHTML = nav;
+    }
+
+    Array.prototype.forEach.call(pagerEl.querySelectorAll('[data-act]'), function (b) {
+      b.onclick = function () {
+        var act = b.getAttribute('data-act');
+        if (act === 'expand') { v.collapsed = false; v.page = 0; }
+        else if (act === 'collapse') { v.collapsed = true; v.page = 0; }
+        else if (act === 'page') { v.page = Number(b.getAttribute('data-page')); }
+        rerender();
+      };
+    });
+  }
+
+  function pageNumbers(cur, pages) {
+    var keep = {};
+    [0, 1, cur - 1, cur, cur + 1, pages - 2, pages - 1].forEach(function (n) {
+      if (n >= 0 && n < pages) keep[n] = 1;
+    });
+    var keys = Object.keys(keep).map(Number).sort(function (a, b) { return a - b; });
+    var out = '', prev = -2;
+    keys.forEach(function (n) {
+      if (n - prev > 1) out += '<span class="pg-gap">…</span>';
+      out += '<button type="button" class="pg-num' + (n === cur ? ' on' : '') + '" data-act="page" data-page="' + n + '">' + (n + 1) + '</button>';
+      prev = n;
+    });
+    return out;
+  }
+
+  // 折叠/翻页只重绘，不重新请求后端
+  function rerender() {
+    renderRulesTable();
+    renderDevicePolicies();
+    renderSceneRules();
+    renderRuleProviders();
+  }
+
+  // ---------------------------------------------------------------- 走向标签
+  // 需求：走向不用下拉框，改为可点击标签，点击后在弹窗里选。
+  function targetPill(kind, idx, target) {
+    var label = MH.targetLabel(target || 'DIRECT');
+    var cls = target === 'DIRECT' ? 'direct' : (target === 'REJECT' ? 'reject' : 'proxy');
+    return '<button type="button" class="target-pill ' + cls + '" data-tpk="' + kind + '" data-tpi="' + idx + '" title="点击修改走向">' +
+      '<span class="tp-dot"></span><span class="tp-text">' + esc(label) + '</span><span class="tp-caret">⌄</span></button>';
+  }
+
+  function openTargetPicker(kind, idx) {
+    var current = '';
+    if (kind === 'rule') current = (state.rules[idx] || {}).target;
+    else if (kind === 'scene') current = (state.sceneRules[idx] || {}).target;
+    else if (kind === 'rp') current = (state.ruleProviders[idx] || {}).target;
+    else if (kind === 'device') current = (state.devicePolicies[idx] || {}).target;
+
+    var opts = [{ v: 'DIRECT', label: '直连（DIRECT）', desc: '不走代理，保留原厂硬件加速', cls: 'direct' }];
+    (state.groupNames || []).forEach(function (g) {
+      opts.push({ v: g, label: g, desc: '走该代理分组出口', cls: 'proxy' });
+    });
+    opts.push({ v: 'REJECT', label: '拦截（REJECT）', desc: '直接阻断该请求', cls: 'reject' });
+
+    var html = '';
+    opts.forEach(function (o) {
+      html += '<button type="button" class="tp-item ' + o.cls + (o.v === current ? ' on' : '') + '" data-tv="' + esc(o.v) + '">' +
+        '<span class="tp-item-label">' + esc(o.label) + '</span>' +
+        '<span class="tp-item-desc">' + esc(o.desc) + '</span>' +
+        (o.v === current ? '<span class="tp-check">✓</span>' : '') +
+        '</button>';
+    });
+    $('tpList').innerHTML = html;
+    Array.prototype.forEach.call($('tpList').querySelectorAll('[data-tv]'), function (b) {
+      b.onclick = function () {
+        var val = b.getAttribute('data-tv');
+        MH.closeHostModal('targetPickerModal');
+        applyTarget(kind, idx, val);
+      };
+    });
+    MH.openHostModal('targetPickerModal', '选择流量走向', false);
+  }
+
+  function applyTarget(kind, idx, val) {
+    if (kind === 'rule') {
+      if (!state.rules[idx]) return;
+      state.rules[idx].target = val;
+      saveRulesQuiet(false);
+    } else if (kind === 'scene') {
+      var sc = state.sceneRules[idx];
+      if (!sc) return;
+      sc.target = val;
+      sc.enabled = true;
+      saveSceneRules(true);
+    } else if (kind === 'rp') {
+      var rp = state.ruleProviders[idx];
+      if (!rp) return;
+      saveRuleProviderFields(rp.id, { target: val, enabled: true });
+    } else if (kind === 'device') {
+      var dp = state.devicePolicies[idx];
+      if (!dp) return;
+      dp.target = val;
+      saveDevicePolicies(true);
+    }
+  }
+
+  // ---------------------------------------------------------------- 保存
   function saveDevicePolicies(showMsg) {
     return MH.api('api/device-policies/save', { device_policies: state.devicePolicies }).then(function () {
       renderDevicePolicies();
@@ -41,72 +199,102 @@
     }).catch(function (e) { MH.toast('保存设备策略失败：' + e.message, 'err'); });
   }
 
+  function saveRuleProviders(showMsg) {
+    return MH.api('api/rule-providers/save', { providers: state.ruleProviders }).then(function () {
+      renderDevicePolicies();
+      renderRuleProviders();
+      if (MH.refreshOverview) MH.refreshOverview();
+      if (showMsg !== false) MH.toast('规则库配置已保存并热生效', 'ok');
+      setTimeout(function () { if (state.currentTab === 'rules') loadRules(); }, 2500);
+    }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
+  }
+
+  // 单条规则集局部改动：走后端 edit，避免整表覆盖
+  function saveRuleProviderFields(id, patch, okMsg) {
+    return MH.api('api/rule-provider/edit', { id: id, name: patch.name, url: patch.url,
+      behavior: patch.behavior, target: patch.target, download_via: patch.download_via,
+      description: patch.description, enabled: patch.enabled }).then(function (res) {
+      for (var i = 0; i < state.ruleProviders.length; i++) {
+        if (state.ruleProviders[i].id === id) {
+          Object.keys(patch).forEach(function (k) { state.ruleProviders[i][k] = patch[k]; });
+          break;
+        }
+      }
+      renderRuleProviders();
+      renderDevicePolicies();
+      if (MH.refreshOverview) MH.refreshOverview();
+      MH.toast((res && res.message) || okMsg || '规则集已更新', 'ok');
+      // 启用/更新后内核需要时间下载，延迟静默刷新以回填真实条目数
+      setTimeout(function () { if (state.currentTab === 'rules') loadRules(); }, 2500);
+    }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); renderRuleProviders(); });
+  }
+
   function hasEnabledCNRuleSet() {
     return state.ruleProviders.some(function (rp) {
       return rp.enabled && rp.target === 'DIRECT' && (rp.id === 'rs-cn' || String(rp.id || '').indexOf('cn') >= 0);
     });
   }
 
+  // ---------------------------------------------------------------- 按设备分流
   function renderDevicePolicies() {
     var list = state.devicePolicies || [];
-    $('devPolicyCount').textContent = list.length + ' 台';
+    var cnt = $('devPolicyCount');
+    if (cnt) cnt.textContent = list.length + ' 台';
 
-    // Contextual hint when an `oversea` device policy is enabled without `rs-cn` direct rule-set.
     var hasOversea = list.some(function (dp) { return dp.enabled && dp.mode === 'oversea'; });
     var hintBox = $('devPolicyHint');
-    if (hasOversea && !hasEnabledCNRuleSet()) {
-      hintBox.style.display = '';
-      hintBox.innerHTML = '<b>提示：</b>你启用了「海外代理·国内直连」设备策略，但下方远程规则库尚未开启 <code>中国大陆域名直连 (CN)</code>，当前该设备未命中的国内域名也会走代理。' +
-        ' <button type="button" class="btn primary mini-btn" id="btnQuickEnableCN" style="margin-left:6px">一键开启国内直连规则集</button>';
-      var qb = $('btnQuickEnableCN');
-      if (qb) qb.onclick = function () {
-        var changed = false;
-        state.ruleProviders.forEach(function (rp) {
-          if (rp.id === 'rs-cn' || rp.id === 'rs-bank-cn') {
-            rp.enabled = true; rp.target = 'DIRECT'; changed = true;
-          }
-        });
-        if (changed) saveRuleProviders(true);
-      };
-    } else {
-      hintBox.style.display = 'none';
-      hintBox.innerHTML = '';
+    if (hintBox) {
+      if (hasOversea && !hasEnabledCNRuleSet()) {
+        hintBox.style.display = '';
+        hintBox.innerHTML = '<b>提示：</b>你启用了「海外代理·国内直连」设备策略，但下方远程规则库尚未开启 <code>中国大陆域名直连 (CN)</code>，当前该设备未命中的国内域名也会走代理。' +
+          ' <button type="button" class="btn primary mini-btn" id="btnQuickEnableCN" style="margin-left:6px">一键开启国内直连规则集</button>';
+        var qb = $('btnQuickEnableCN');
+        if (qb) qb.onclick = function () {
+          var changed = false;
+          state.ruleProviders.forEach(function (rp) {
+            if (rp.id === 'rs-cn' || rp.id === 'rs-bank-cn') { rp.enabled = true; rp.target = 'DIRECT'; changed = true; }
+          });
+          if (changed) saveRuleProviders(true);
+        };
+      } else {
+        hintBox.style.display = 'none';
+        hintBox.innerHTML = '';
+      }
     }
 
-    var html = '';
-    list.forEach(function (dp, i) {
+    var rows = list.map(function (dp, i) {
       var meta = DEV_MODE_META[dp.mode] || DEV_MODE_META.direct;
       var liveDev = state.deviceMap[dp.ip];
       var dispName = dp.name || (liveDev && liveDev.name) || ('设备 ' + dp.ip);
       var dis = dp.enabled === false;
-      html += '<tr data-di="' + i + '" style="' + (dis ? 'opacity:.5' : '') + '">' +
-        '<td class="col-nowrap"><input type="checkbox" class="toggle dp-en" data-i="' + i + '" ' + (dis ? '' : 'checked') + '></td>' +
-        '<td><div class="cell-clip clip-dev" title="' + esc(dispName) + '"><b>' + esc(dispName) + '</b></div><div class="mini-muted mono col-nowrap">' + esc(dp.ip) + '</div></td>' +
-        '<td class="col-nowrap"><span class="badge ' + meta.cls + '">' + esc(meta.label) + '</span></td>' +
-        '<td class="col-nowrap">' + (dp.mode === 'direct'
-          ? '<span class="badge green">直连 DIRECT</span>'
-          : '<select class="dp-tg" data-mini="1" data-i="' + i + '" style="width:142px"></select>') + '</td>' +
-        '<td class="col-nowrap"><div class="row-actions">' +
+      var html = '<div class="bar dev-bar' + (dis ? ' off' : '') + '" data-di="' + i + '">' +
+        '<div class="bar-idx">' + (i + 1) + '</div>' +
+        '<div class="bar-main">' +
+          '<div class="bar-title" title="' + esc(dispName) + '">' + esc(dispName) + '</div>' +
+          '<div class="bar-meta"><span class="mono">' + esc(dp.ip) + '</span>' +
+            '<span class="mode-pill ' + meta.cls + '">' + esc(meta.label) + '</span></div>' +
+        '</div>' +
+        '<div class="bar-target">' + (dp.mode === 'direct'
+          ? '<span class="target-pill direct static"><span class="tp-dot"></span><span class="tp-text">直连 (DIRECT)</span></span>'
+          : targetPill('device', i, dp.target)) + '</div>' +
+        '<div class="bar-ops">' +
           '<button type="button" class="btn ghost mini-btn dp-edit" data-i="' + i + '">编辑</button>' +
           '<button type="button" class="btn ghost mini-btn dp-del" data-i="' + i + '">删除</button>' +
-        '</div></td></tr>';
+          '<input type="checkbox" class="toggle dp-en" data-i="' + i + '" ' + (dis ? '' : 'checked') + ' title="启用/停用">' +
+        '</div>' +
+        '</div>';
+      return { idx: i, html: html };
     });
 
-    var tbody = $('devPoliciesBody');
-    tbody.innerHTML = html || '<tr><td colspan="5" class="empty">暂未配置单设备策略（全部局域网设备默认按下方规则分流）</td></tr>';
+    renderBlock('devPolicyList', 'devPolicyPager', view.devices, rows,
+      '暂未配置单设备策略（全部局域网设备默认按下方规则分流）');
 
-    Array.prototype.forEach.call(tbody.querySelectorAll('tr[data-di]'), function (tr) {
-      var idx = Number(tr.getAttribute('data-di'));
-      var sel = tr.querySelector('.dp-tg');
-      if (sel) {
-        fillProxyGroupsOnly(sel, state.devicePolicies[idx].target);
-        sel.onchange = function (e) { state.devicePolicies[idx].target = e.target.value; saveDevicePolicies(true); };
-      }
-      var en = tr.querySelector('.dp-en');
-      if (en) en.onchange = function (e) { state.devicePolicies[idx].enabled = e.target.checked; saveDevicePolicies(false); };
-      var ed = tr.querySelector('.dp-edit');
+    var wrap = $('devPolicyList');
+    Array.prototype.forEach.call(wrap.querySelectorAll('.bar[data-di]'), function (el) {
+      var idx = Number(el.getAttribute('data-di'));
+      var ed = el.querySelector('.dp-edit');
       if (ed) ed.onclick = function () { openDevPolicyModal(idx); };
-      var dl = tr.querySelector('.dp-del');
+      var dl = el.querySelector('.dp-del');
       if (dl) dl.onclick = function () {
         var dp = state.devicePolicies[idx];
         MH.askConfirm({
@@ -114,24 +302,15 @@
           message: '确定移除设备「' + (dp.name || dp.ip) + ' (' + dp.ip + ')」的专属策略？移除后将恢复按全局规则分流。',
           okText: '删除',
           danger: true,
-          onConfirm: function () {
-            state.devicePolicies.splice(idx, 1);
-            saveDevicePolicies(true);
-          }
+          onConfirm: function () { state.devicePolicies.splice(idx, 1); saveDevicePolicies(true); }
         });
       };
+      var en = el.querySelector('.dp-en');
+      if (en) en.onchange = function (e) { state.devicePolicies[idx].enabled = e.target.checked; saveDevicePolicies(false); };
+      var tp = el.querySelector('[data-tpk="device"]');
+      if (tp) tp.onclick = function () { openTargetPicker('device', idx); };
     });
     MH.sync();
-  }
-
-  function fillProxyGroupsOnly(sel, cur) {
-    if (!sel) return;
-    var html = '';
-    state.groupNames.forEach(function (g) {
-      html += '<option value="' + esc(g) + '">' + esc(g) + '</option>';
-    });
-    sel.innerHTML = html || '<option value="PROXY">PROXY</option>';
-    sel.value = cur && state.groupNames.indexOf(cur) >= 0 ? cur : (state.groupNames[0] || 'PROXY');
   }
 
   function updateDevPolicyModalFields() {
@@ -173,10 +352,22 @@
     });
   }
 
-  // ---- Custom Rules (with Drag-and-Drop Reorder + Pin-to-Top) ----
+  function fillProxyGroupsOnly(sel, cur) {
+    if (!sel) return;
+    var html = '';
+    state.groupNames.forEach(function (g) {
+      html += '<option value="' + esc(g) + '">' + esc(g) + '</option>';
+    });
+    sel.innerHTML = html || '<option value="PROXY">PROXY</option>';
+    sel.value = cur && state.groupNames.indexOf(cur) >= 0 ? cur : (state.groupNames[0] || 'PROXY');
+  }
+
+  // ---------------------------------------------------------------- 自定义规则
   function renderRulesTable() {
-    $('customRuleCount').textContent = state.rules.length + ' 条';
-    var q = ($('ruleSearch').value || '').trim().toLowerCase();
+    var cnt = $('customRuleCount');
+    if (cnt) cnt.textContent = state.rules.length + ' 条';
+    var searchEl = $('ruleSearch');
+    var q = ((searchEl && searchEl.value) || '').trim().toLowerCase();
     var canDrag = !q;
 
     var dupCount = {};
@@ -185,7 +376,7 @@
       dupCount[k] = (dupCount[k] || 0) + 1;
     });
 
-    var html = '';
+    var rows = [];
     state.rules.forEach(function (r, i) {
       var devHint = '';
       if (r.type === 'src-ipc') {
@@ -198,91 +389,86 @@
       }
       var dis = r.enabled === false;
       var k = (r.type || 'suffix') + '|' + String(r.value || '').toLowerCase();
-      var dupBadge = dupCount[k] > 1 ? ' <span class="badge amber">重复</span>' : '';
+      var dupBadge = dupCount[k] > 1 ? '<span class="badge amber">重复</span>' : '';
       var subText = [devHint, r.label].filter(Boolean).join(' · ');
 
-      html += '<tr data-idx="' + i + '"' + (canDrag ? ' draggable="true"' : '') + ' style="' + (dis ? 'opacity:.5' : '') + '">' +
-        '<td class="col-nowrap"><div class="row-actions">' +
-          (canDrag ? '<span class="drag-handle" title="拖动调整优先级">⋮⋮</span>' : '') +
-          '<input type="checkbox" class="toggle rt-en" data-i="' + i + '" ' + (dis ? '' : 'checked') + '>' +
-        '</div></td>' +
-        '<td class="col-nowrap"><span class="rule-type-pill">' + esc(TYPE_NAMES[r.type] || r.type) + '</span></td>' +
-        '<td><div class="mono cell-clip clip-val" title="' + esc(r.value) + '"><b>' + esc(r.value) + '</b>' + dupBadge + '</div>' + (subText ? '<div class="mini-muted cell-clip clip-val" title="' + esc(subText) + '">' + esc(subText) + '</div>' : '') + '</td>' +
-        '<td class="col-nowrap"><select class="rt-tg" data-mini="1" data-i="' + i + '" style="width:142px"></select></td>' +
-        '<td class="col-nowrap"><div class="row-actions">' +
-          '<button type="button" class="btn ghost mini-btn rt-top" data-i="' + i + '" ' + (i === 0 ? 'disabled' : '') + ' title="一键置顶到最高优先级">⤒</button>' +
-          '<button type="button" class="btn ghost mini-btn rt-up" data-i="' + i + '" ' + (i === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
-          '<button type="button" class="btn ghost mini-btn rt-down" data-i="' + i + '" ' + (i === state.rules.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
-        '</div></td>' +
-        '<td class="col-nowrap"><div class="row-actions">' +
-          '<button type="button" class="btn ghost mini-btn rt-edit" data-i="' + i + '">编辑</button>' +
-          '<button type="button" class="btn ghost mini-btn rt-del" data-i="' + i + '">删除</button>' +
-        '</div></td></tr>';
+      var html = '<div class="bar rule-bar' + (dis ? ' off' : '') + '" data-idx="' + i + '"' + (canDrag ? ' draggable="true"' : '') + '>' +
+        (canDrag ? '<span class="drag-handle" title="拖动调整优先级">⋮⋮</span>' : '<span class="drag-handle ghost">⋮⋮</span>') +
+        '<div class="bar-idx">' + (i + 1) + '</div>' +
+        '<div class="bar-main">' +
+          '<div class="bar-title mono" title="' + esc(r.value) + '">' + esc(r.value) + dupBadge + '</div>' +
+          '<div class="bar-meta">' +
+            '<span class="rule-type-pill">' + esc(TYPE_NAMES[r.type] || r.type) + '</span>' +
+            (subText ? '<span class="bar-note" title="' + esc(subText) + '">' + esc(subText) + '</span>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="bar-target">' + targetPill('rule', i, r.target) + '</div>' +
+        '<div class="bar-ops">' +
+          '<div class="row-actions">' +
+            '<button type="button" class="btn ghost mini-btn rt-top" data-i="' + i + '" ' + (i === 0 ? 'disabled' : '') + ' title="置顶到最高优先级">⤒</button>' +
+            '<button type="button" class="btn ghost mini-btn rt-up" data-i="' + i + '" ' + (i === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
+            '<button type="button" class="btn ghost mini-btn rt-down" data-i="' + i + '" ' + (i === state.rules.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
+          '</div>' +
+          '<div class="row-actions">' +
+            '<button type="button" class="btn ghost mini-btn rt-edit" data-i="' + i + '">编辑</button>' +
+            '<button type="button" class="btn ghost mini-btn rt-del" data-i="' + i + '">删除</button>' +
+            '<input type="checkbox" class="toggle rt-en" data-i="' + i + '" ' + (dis ? '' : 'checked') + ' title="启用/停用">' +
+          '</div>' +
+        '</div>' +
+        '</div>';
+      rows.push({ idx: i, html: html });
     });
 
-    var tbody = $('rulesTableBody');
-    tbody.innerHTML = html || '<tr><td colspan="6" class="empty">' + (state.rules.length ? '没有符合筛选条件的规则' : '暂无自定义规则，点击右上角「+ 添加规则」新增或批量粘贴 Clash 规则') + '</td></tr>';
+    renderBlock('rulesList', 'rulesPager', view.rules, rows,
+      state.rules.length ? '没有符合筛选条件的规则' : '暂无自定义规则，点击右上角「+ 添加规则」新增或批量粘贴 Clash 规则');
 
-    Array.prototype.forEach.call(tbody.querySelectorAll('tr[data-idx]'), function (tr) {
-      var idx = Number(tr.getAttribute('data-idx'));
-      var sel = tr.querySelector('.rt-tg');
-      if (sel) {
-        MH.fillTargets(sel, state.rules[idx].target, true);
-        sel.onchange = function (e) { state.rules[idx].target = e.target.value; saveRulesQuiet(false); };
-      }
-      var en = tr.querySelector('.rt-en');
-      if (en) en.onchange = function (e) { state.rules[idx].enabled = e.target.checked; saveRulesQuiet(false); };
-      var topBtn = tr.querySelector('.rt-top');
-      if (topBtn) topBtn.onclick = function () {
-        if (idx > 0) {
-          var item = state.rules.splice(idx, 1)[0];
-          state.rules.unshift(item);
-          saveRulesQuiet(true);
-        }
+    var wrap = $('rulesList');
+    Array.prototype.forEach.call(wrap.querySelectorAll('.bar[data-idx]'), function (el) {
+      var idx = Number(el.getAttribute('data-idx'));
+      var top = el.querySelector('.rt-top');
+      if (top) top.onclick = function () {
+        if (idx > 0) { var it = state.rules.splice(idx, 1)[0]; state.rules.unshift(it); saveRulesQuiet(true); }
       };
-      var up = tr.querySelector('.rt-up');
-      if (up) up.onclick = function () {
-        if (idx > 0) { var t = state.rules[idx - 1]; state.rules[idx - 1] = state.rules[idx]; state.rules[idx] = t; saveRulesQuiet(false); }
-      };
-      var dn = tr.querySelector('.rt-down');
-      if (dn) dn.onclick = function () {
-        if (idx < state.rules.length - 1) { var t = state.rules[idx + 1]; state.rules[idx + 1] = state.rules[idx]; state.rules[idx] = t; saveRulesQuiet(false); }
-      };
-      var ed = tr.querySelector('.rt-edit');
+      var up = el.querySelector('.rt-up');
+      if (up) up.onclick = function () { moveRule(idx, idx - 1); };
+      var dn = el.querySelector('.rt-down');
+      if (dn) dn.onclick = function () { moveRule(idx, idx + 1); };
+      var ed = el.querySelector('.rt-edit');
       if (ed) ed.onclick = function () { openRuleModal(idx); };
-      var dl = tr.querySelector('.rt-del');
+      var dl = el.querySelector('.rt-del');
       if (dl) dl.onclick = function () {
         MH.askConfirm({
           title: '删除自定义规则',
           message: '确定删除规则「' + state.rules[idx].value + '」？删除后将按下方场景分流或规则库重新匹配。',
           okText: '删除',
           danger: true,
-          onConfirm: function () {
-            state.rules.splice(idx, 1);
-            saveRulesQuiet(true);
-          }
+          onConfirm: function () { state.rules.splice(idx, 1); saveRulesQuiet(true); }
         });
       };
+      var en = el.querySelector('.rt-en');
+      if (en) en.onchange = function (e) { state.rules[idx].enabled = e.target.checked; saveRulesQuiet(false); };
+      var tp = el.querySelector('[data-tpk="rule"]');
+      if (tp) tp.onclick = function () { openTargetPicker('rule', idx); };
 
       if (canDrag) {
-        tr.addEventListener('dragstart', function (ev) {
+        el.addEventListener('dragstart', function (ev) {
           dragSrcIdx = idx;
-          tr.classList.add('dragging');
+          el.classList.add('dragging');
           try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(idx)); } catch (_) {}
         });
-        tr.addEventListener('dragend', function () {
+        el.addEventListener('dragend', function () {
           dragSrcIdx = -1;
-          tr.classList.remove('dragging');
-          Array.prototype.forEach.call(tbody.querySelectorAll('tr.drag-over'), function (x) { x.classList.remove('drag-over'); });
+          el.classList.remove('dragging');
+          Array.prototype.forEach.call(wrap.querySelectorAll('.drag-over'), function (x) { x.classList.remove('drag-over'); });
         });
-        tr.addEventListener('dragover', function (ev) {
+        el.addEventListener('dragover', function (ev) {
           ev.preventDefault();
-          if (dragSrcIdx >= 0 && dragSrcIdx !== idx) tr.classList.add('drag-over');
+          if (dragSrcIdx >= 0 && dragSrcIdx !== idx) el.classList.add('drag-over');
         });
-        tr.addEventListener('dragleave', function () { tr.classList.remove('drag-over'); });
-        tr.addEventListener('drop', function (ev) {
+        el.addEventListener('dragleave', function () { el.classList.remove('drag-over'); });
+        el.addEventListener('drop', function (ev) {
           ev.preventDefault();
-          tr.classList.remove('drag-over');
+          el.classList.remove('drag-over');
           if (dragSrcIdx < 0 || dragSrcIdx === idx) return;
           var moved = state.rules.splice(dragSrcIdx, 1)[0];
           state.rules.splice(idx, 0, moved);
@@ -292,6 +478,13 @@
       }
     });
     MH.sync();
+  }
+
+  function moveRule(from, to) {
+    if (to < 0 || to >= state.rules.length || from === to) return;
+    var item = state.rules.splice(from, 1)[0];
+    state.rules.splice(to, 0, item);
+    saveRulesQuiet(false);
   }
 
   function updateRuleModalFields() {
@@ -344,7 +537,7 @@
     });
   }
 
-  // ---- Scene Rules ----
+  // ---------------------------------------------------------------- 场景分流
   function checkSceneConflicts() {
     var seen = {};
     var conflicts = [];
@@ -361,6 +554,7 @@
       });
     });
     var box = $('sceneConflictHint');
+    if (!box) return;
     if (conflicts.length) {
       box.style.display = '';
       box.innerHTML = '<b>域名重叠提示：</b>' + conflicts.join(' ');
@@ -370,54 +564,70 @@
     }
   }
 
+  function moveScene(from, to) {
+    if (to < 0 || to >= state.sceneRules.length || from === to) return;
+    var it = state.sceneRules.splice(from, 1)[0];
+    state.sceneRules.splice(to, 0, it);
+    saveSceneRules(false);
+  }
+
   function renderSceneRules() {
     checkSceneConflicts();
-    var grid = $('sceneRulesGrid');
-    var html = '';
-    state.sceneRules.forEach(function (sc, i) {
-      html += '<div class="sub-card' + (sc.enabled ? '' : ' off') + '">' +
-        '<div class="sub-card-head"><span class="sub-card-title">' + esc(sc.name) + '</span>' +
-          '<input type="checkbox" class="toggle sc-en" data-i="' + i + '" ' + (sc.enabled ? 'checked' : '') + '></div>' +
-        '<div class="mini-muted">' + esc(sc.description || sc.desc || '') + '</div>' +
-        '<div class="sc-row-ctl"><span class="sm muted">走向分组：</span><select class="sc-tg" data-mini="1" data-i="' + i + '" style="width:150px"></select></div>' +
-        '<div class="sc-dom-list">包含 ' + (sc.domains || []).length + ' 个域名：' + esc((sc.domains || []).join(', ')) + '</div>' +
-        '<div class="mgr-actions">' +
-          '<button type="button" class="btn ghost mini-btn sc-edit" data-i="' + i + '">编辑场景与域名</button>' +
-          (sc.custom ? '<button type="button" class="btn ghost mini-btn sc-del" data-i="' + i + '">删除</button>' : '') +
-        '</div></div>';
+    var rows = state.sceneRules.map(function (sc, i) {
+      var n = (sc.domains || []).length;
+      var html = '<div class="bar scene-bar' + (sc.enabled ? '' : ' off') + '" data-si="' + i + '">' +
+        '<div class="bar-idx">' + (i + 1) + '</div>' +
+        '<div class="bar-main">' +
+          '<div class="bar-title">' + esc(sc.name) + '</div>' +
+          '<div class="bar-meta">' +
+            (sc.custom ? '<span class="src-pill">自定义</span>' : '') +
+            (sc.description ? '<span class="bar-note">' + esc(sc.description) + '</span>' : '') +
+            '<button type="button" class="dom-count-btn" data-sv="' + i + '">含 ' + n + ' 个域名 · 查看</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="bar-target">' + targetPill('scene', i, sc.target) + '</div>' +
+        '<div class="bar-ops">' +
+          '<div class="row-actions">' +
+            '<button type="button" class="btn ghost mini-btn sc-up" data-i="' + i + '" ' + (i === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
+            '<button type="button" class="btn ghost mini-btn sc-down" data-i="' + i + '" ' + (i === state.sceneRules.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
+          '</div>' +
+          '<div class="row-actions">' +
+            '<button type="button" class="btn ghost mini-btn sc-edit" data-i="' + i + '">编辑</button>' +
+            (sc.custom ? '<button type="button" class="btn ghost mini-btn sc-del" data-i="' + i + '">删除</button>' : '') +
+            '<input type="checkbox" class="toggle sc-en" data-i="' + i + '" ' + (sc.enabled ? 'checked' : '') + ' title="启用/停用">' +
+          '</div>' +
+        '</div>' +
+        '</div>';
+      return { idx: i, html: html };
     });
-    grid.innerHTML = html || '<div class="empty">暂无场景分流</div>';
 
-    state.sceneRules.forEach(function (sc, i) {
-      var sel = grid.querySelector('.sc-tg[data-i="' + i + '"]');
-      if (sel) {
-        MH.fillTargets(sel, sc.target, true);
-        sel.onchange = function (e) { sc.target = e.target.value; sc.enabled = true; saveSceneRules(true); };
-      }
-    });
-    Array.prototype.forEach.call(grid.querySelectorAll('.sc-en'), function (cb) {
-      cb.onchange = function () {
-        state.sceneRules[Number(cb.getAttribute('data-i'))].enabled = cb.checked;
-        saveSceneRules(false);
-      };
-    });
-    Array.prototype.forEach.call(grid.querySelectorAll('.sc-edit'), function (b) {
-      b.onclick = function () { openSceneModal(Number(b.getAttribute('data-i'))); };
-    });
-    Array.prototype.forEach.call(grid.querySelectorAll('.sc-del'), function (b) {
-      b.onclick = function () {
-        var idx = Number(b.getAttribute('data-i'));
+    renderBlock('sceneRulesList', 'sceneRulesPager', view.scenes, rows, '暂无场景分流');
+
+    var wrap = $('sceneRulesList');
+    Array.prototype.forEach.call(wrap.querySelectorAll('.bar[data-si]'), function (el) {
+      var i = Number(el.getAttribute('data-si'));
+      var up = el.querySelector('.sc-up');
+      if (up) up.onclick = function () { moveScene(i, i - 1); };
+      var dn = el.querySelector('.sc-down');
+      if (dn) dn.onclick = function () { moveScene(i, i + 1); };
+      var ed = el.querySelector('.sc-edit');
+      if (ed) ed.onclick = function () { openSceneModal(i); };
+      var dl = el.querySelector('.sc-del');
+      if (dl) dl.onclick = function () {
         MH.askConfirm({
           title: '删除自定义场景',
-          message: '确定删除场景「' + state.sceneRules[idx].name + '」？',
+          message: '确定删除场景「' + state.sceneRules[i].name + '」？',
           okText: '删除',
           danger: true,
-          onConfirm: function () {
-            state.sceneRules.splice(idx, 1);
-            saveSceneRules(true);
-          }
+          onConfirm: function () { state.sceneRules.splice(i, 1); saveSceneRules(true); }
         });
       };
+      var en = el.querySelector('.sc-en');
+      if (en) en.onchange = function (e) { state.sceneRules[i].enabled = e.target.checked; saveSceneRules(false); };
+      var tp = el.querySelector('[data-tpk="scene"]');
+      if (tp) tp.onclick = function () { openTargetPicker('scene', i); };
+      var vc = el.querySelector('[data-sv]');
+      if (vc) vc.onclick = function () { openSceneView(i); };
     });
     MH.sync();
   }
@@ -435,6 +645,40 @@
     });
   }
 
+  // 场景详情：域名清单在弹窗里看，不再挤在长条里
+  function openSceneView(idx) {
+    var sc = state.sceneRules[idx];
+    if (!sc) return;
+    $('svIndex').value = String(idx);
+    var doms = sc.domains || [];
+    $('svSummary').innerHTML =
+      '<div class="rv-name">' + esc(sc.name) + '</div>' +
+      '<div class="rv-tags">' +
+        '<span class="badge ' + (sc.enabled ? 'green' : 'muted') + '">' + (sc.enabled ? '已启用' : '已停用') + '</span>' +
+        '<span class="badge blue">走向 ' + esc(MH.targetLabel(sc.target)) + '</span>' +
+        '<span class="badge muted">' + doms.length + ' 个域名</span>' +
+      '</div>' +
+      (sc.description ? '<div class="mini-muted" style="margin-top:6px">' + esc(sc.description) + '</div>' : '');
+    $('svSearch').value = '';
+    renderSceneDomains('');
+    $('svBtnEdit').onclick = function () { MH.closeHostModal('sceneViewModal'); openSceneModal(idx); };
+    $('svBtnCopy').onclick = function () { copyText(doms.join('\n'), doms.length + ' 个域名已复制'); };
+    $('svSearch').oninput = function () { renderSceneDomains($('svSearch').value.trim().toLowerCase()); };
+    MH.openHostModal('sceneViewModal', '场景域名详情', true);
+  }
+
+  function renderSceneDomains(q) {
+    var idx = Number($('svIndex').value);
+    var sc = state.sceneRules[idx];
+    if (!sc) return;
+    var doms = (sc.domains || []).filter(function (dd) {
+      return !q || String(dd).toLowerCase().indexOf(q) >= 0;
+    });
+    $('svList').innerHTML = doms.length
+      ? doms.map(function (dd) { return '<span class="dom-chip mono">' + esc(dd) + '</span>'; }).join('')
+      : '<div class="empty">没有匹配的域名</div>';
+  }
+
   function saveSceneRules(msg) {
     return MH.api('api/scene-rules/save', { scene_rules: state.sceneRules }).then(function () {
       renderSceneRules();
@@ -444,85 +688,320 @@
     }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
   }
 
-  // ---- Remote MRS Rule Providers ----
-  function saveRuleProviders(showMsg) {
-    MH.api('api/rule-providers/save', { providers: state.ruleProviders }).then(function () {
-      renderDevicePolicies();
-      if (MH.refreshOverview) MH.refreshOverview();
-      if (showMsg !== false) MH.toast('规则库配置已保存并热生效', 'ok');
-      setTimeout(function () { if (state.currentTab === 'rules') loadRules(); }, 2500);
-    }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
+  function copyText(text, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { MH.toast(okMsg || '已复制', 'ok'); })
+        .catch(function () { MH.toast('复制失败，请手动选择文本', 'err'); });
+      return;
+    }
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); MH.toast(okMsg || '已复制', 'ok'); } catch (_) { MH.toast('复制失败', 'err'); }
+    document.body.removeChild(ta);
+  }
+
+  // ---------------------------------------------------------------- 远程规则库
+  function moveRP(from, to) {
+    if (to < 0 || to >= state.ruleProviders.length || from === to) return;
+    var it = state.ruleProviders.splice(from, 1)[0];
+    state.ruleProviders.splice(to, 0, it);
+    saveRuleProviders(true);
   }
 
   function renderRuleProviders() {
-    var html = '';
-    state.ruleProviders.forEach(function (rp, idx) {
+    var active = state.ruleProviders.filter(function (rp) { return rp.enabled; }).length;
+    var ac = $('rpActiveCount');
+    if (ac) ac.textContent = active + ' 启用';
+
+    var rows = state.ruleProviders.map(function (rp, idx) {
       var st = state.rpProviderState[rp.id] || {};
-      var statusBits = [];
-      if (st.count !== undefined && st.count > 0) statusBits.push('已加载 ' + st.count + ' 条');
-      else statusBits.push(rp.enabled ? '正在加载或待更新' : '未启用');
-      if (st.updated_at && String(st.updated_at).indexOf('0001-') !== 0) {
+      var info = rp.meta || {};
+      var meta = [];
+      if (st.count !== undefined && st.count > 0) meta.push('<span class="badge green">' + st.count.toLocaleString() + ' 条已加载</span>');
+      else meta.push('<span class="badge muted">' + (rp.enabled ? '待加载' : '未启用') + '</span>');
+      if (rp.custom) meta.push('<span class="src-pill">自定义</span>');
+      meta.push('<span class="rule-type-pill">' + (rp.behavior === 'ipcidr' ? 'IP 网段' : '域名') + '</span>');
+      if (info.viewable === false) meta.push('<span class="badge amber">无明文源</span>');
+      if (st.updated_at && String(st.updated_at).indexOf('001-') !== 0) {
         var dt = new Date(st.updated_at);
-        if (!isNaN(dt.getTime())) statusBits.push('更新于 ' + dt.toLocaleTimeString());
+        if (!isNaN(dt.getTime())) meta.push('<span class="bar-note">更新于 ' + dt.toLocaleTimeString() + '</span>');
       }
-      html += '<div class="rp-tile' + (rp.enabled ? ' active' : '') + '">' +
-        '<div class="rp-top"><span class="rp-name">' + esc(rp.name) + (rp.custom ? ' <span class="src-pill">自定义</span>' : '') + '</span>' +
-          '<input type="checkbox" class="toggle rp-en" data-i="' + idx + '" ' + (rp.enabled ? 'checked' : '') + '></div>' +
-        '<div class="rp-desc">' + esc(rp.description || rp.url || '') + '<br><span style="font-size:11px">' + esc(statusBits.join(' · ')) + '</span></div>' +
-        '<div class="rp-ctl"><span class="muted sm">走向：</span>' +
-          '<div class="row-actions"><select class="rp-tg" data-i="' + idx + '" data-mini="1" style="width:130px"></select>' +
-          (rp.custom ? '<button type="button" class="btn ghost mini-btn rp-del" data-i="' + idx + '">删</button>' : '') +
-        '</div></div></div>';
+
+      var html = '<div class="bar rp-bar' + (rp.enabled ? ' active' : '') + '" data-ri="' + idx + '">' +
+        '<div class="bar-idx">' + (idx + 1) + '</div>' +
+        '<div class="bar-main">' +
+          '<div class="bar-title">' + esc(rp.name) + '</div>' +
+          '<div class="bar-meta">' + meta.join('') + '</div>' +
+          (rp.description ? '<div class="bar-desc" title="' + esc(rp.description) + '">' + esc(rp.description) + '</div>' : '') +
+        '</div>' +
+        '<div class="bar-target">' + targetPill('rp', idx, rp.target) + '</div>' +
+        '<div class="bar-ops">' +
+          '<div class="row-actions">' +
+            '<button type="button" class="btn ghost mini-btn rp-up" data-i="' + idx + '" ' + (idx === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
+            '<button type="button" class="btn ghost mini-btn rp-down" data-i="' + idx + '" ' + (idx === state.ruleProviders.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
+          '</div>' +
+          '<div class="row-actions">' +
+            '<button type="button" class="btn mini-btn rp-view" data-i="' + idx + '">查看规则</button>' +
+            '<button type="button" class="btn ghost mini-btn rp-edit" data-i="' + idx + '">编辑</button>' +
+            '<button type="button" class="btn ghost mini-btn rp-update" data-i="' + idx + '" title="仅重新下载这一条规则集">更新</button>' +
+            (info.restorable ? '<button type="button" class="btn ghost mini-btn rp-reset" data-i="' + idx + '">还原默认</button>' : '') +
+            (rp.custom ? '<button type="button" class="btn ghost mini-btn rp-del" data-i="' + idx + '">删除</button>' : '') +
+            '<input type="checkbox" class="toggle rp-en" data-i="' + idx + '" ' + (rp.enabled ? 'checked' : '') + ' title="启用/停用">' +
+          '</div>' +
+        '</div>' +
+        '</div>';
+      return { idx: idx, html: html };
     });
 
-    var grid = $('rpGrid');
-    grid.innerHTML = html;
-    Array.prototype.forEach.call(grid.querySelectorAll('.rp-tile'), function (el, idx) {
-      var sel = el.querySelector('.rp-tg');
-      MH.fillTargets(sel, state.ruleProviders[idx].target, true);
-      el.querySelector('.rp-en').onchange = function (e) {
-        state.ruleProviders[idx].enabled = e.target.checked;
-        el.classList.toggle('active', e.target.checked);
-        saveRuleProviders(true);
+    renderBlock('rpGrid', 'rpPager', view.rp, rows, '尚未启用任何远程规则集');
+
+    var wrap = $('rpGrid');
+    Array.prototype.forEach.call(wrap.querySelectorAll('.bar[data-ri]'), function (el) {
+      var idx = Number(el.getAttribute('data-ri'));
+      var rp = state.ruleProviders[idx];
+      if (!rp) return;
+      var up = el.querySelector('.rp-up');
+      if (up) up.onclick = function () { moveRP(idx, idx - 1); };
+      var dn = el.querySelector('.rp-down');
+      if (dn) dn.onclick = function () { moveRP(idx, idx + 1); };
+      var en = el.querySelector('.rp-en');
+      if (en) en.onchange = function (e) {
+        var on = e.target.checked;
+        el.classList.toggle('active', on);
+        saveRuleProviderFields(rp.id, { enabled: on }, on ? '规则集已启用' : '规则集已停用');
       };
-      sel.onchange = function (e) {
-        state.ruleProviders[idx].target = e.target.value;
-        state.ruleProviders[idx].enabled = true;
-        el.classList.add('active');
-        var en = el.querySelector('.rp-en');
-        if (en) en.checked = true;
-        saveRuleProviders(true);
+      var tp = el.querySelector('[data-tpk="rp"]');
+      if (tp) tp.onclick = function () { openTargetPicker('rp', idx); };
+      var vw = el.querySelector('.rp-view');
+      if (vw) vw.onclick = function () { openRPView(idx); };
+      var ed = el.querySelector('.rp-edit');
+      if (ed) ed.onclick = function () { openRPEditModal(idx); };
+      var ud = el.querySelector('.rp-update');
+      if (ud) ud.onclick = function () {
+        ud.disabled = true; ud.textContent = '更新中…';
+        MH.api('api/rule-provider/update', { id: rp.id }).then(function (res) {
+          MH.toast((res && res.message) || '规则集已重新下载', 'ok');
+          setTimeout(function () { if (state.currentTab === 'rules') loadRules(); }, 2500);
+        }).catch(function (e) { MH.toast('更新失败：' + e.message, 'err'); })
+          .finally(function () { ud.disabled = false; ud.textContent = '更新'; });
+      };
+      var rs = el.querySelector('.rp-reset');
+      if (rs) rs.onclick = function () {
+        MH.askConfirm({
+          title: '还原规则集默认',
+          message: '将把「' + rp.name + '」的数据源链接、规则类型与说明恢复为插件内置的官方默认值。\n' +
+            '你设置的走向分组与启用状态会保留，并立即重新下载该规则集。确定继续？',
+          okText: '还原默认',
+          onConfirm: function () {
+            MH.api('api/rule-providers/reset', { id: rp.id }).then(function (res) {
+              MH.toast((res && res.message) || '已还原默认设置', 'ok');
+              loadRules();
+            }).catch(function (e) { MH.toast('还原失败：' + e.message, 'err'); });
+          }
+        });
       };
       var dl = el.querySelector('.rp-del');
       if (dl) dl.onclick = function () {
         MH.askConfirm({
           title: '删除自定义规则集',
-          message: '确定删除远程规则集「' + state.ruleProviders[idx].name + '」？',
+          message: '确定删除远程规则集「' + rp.name + '」？',
           okText: '删除',
           danger: true,
-          onConfirm: function () {
-            state.ruleProviders.splice(idx, 1);
-            saveRuleProviders(true);
-          }
+          onConfirm: function () { state.ruleProviders.splice(idx, 1); saveRuleProviders(true); }
         });
       };
     });
 
     var dsel = $('rpDefaultTarget');
-    MH.fillTargets(dsel, state.defaultTarget, false);
-    dsel.onchange = function (e) {
-      state.defaultTarget = e.target.value;
-      saveRulesQuiet(false).then(function () {
-        MH.api('api/cache/fakeip/flush', {}).catch(function () {});
-        MH.toast('兜底策略已切换为 ' + MH.targetLabel(state.defaultTarget) + '（已同步清理 Fake-IP 缓存）', 'ok');
-      });
-    };
+    if (dsel) {
+      MH.fillTargets(dsel, state.defaultTarget, false);
+      dsel.onchange = function (e) {
+        state.defaultTarget = e.target.value;
+        saveRulesQuiet(false).then(function () {
+          MH.api('api/cache/fakeip/flush', {}).catch(function () {});
+          MH.toast('兜底策略已切换为 ' + MH.targetLabel(state.defaultTarget) + '（已同步清理 Fake-IP 缓存）', 'ok');
+        });
+      };
+    }
     MH.sync();
   }
 
+  function openRPEditModal(idx) {
+    var rp = state.ruleProviders[idx];
+    if (!rp) return;
+    MH.ensureGroupNames().then(function () {
+      $('reId').value = rp.id;
+      $('reName').value = rp.name || '';
+      $('reDesc').value = rp.description || '';
+      $('reUrl').value = rp.url || '';
+      $('reBehavior').value = rp.behavior === 'ipcidr' ? 'ipcidr' : 'domain';
+      $('reVia').value = rp.download_via === 'DIRECT' ? 'DIRECT' : 'PROXY';
+      MH.fillTargets($('reTarget'), rp.target || 'PROXY', true);
+      MH.openHostModal('rpEditModal', '编辑规则集：' + rp.name, false);
+    });
+  }
+
+  // ---- 规则明细查看（上游明文清单，服务端分页） ----
+  var rv = { id: '', offset: 0, limit: 200, q: '', total: 0, busy: false };
+
+  function openRPView(idx) {
+    var rp = state.ruleProviders[idx];
+    if (!rp) return;
+    rv.id = rp.id;
+    rv.offset = 0;
+    rv.q = '';
+    var searchEl = $('rvSearch');
+    if (searchEl) searchEl.value = '';
+    $('rvHint').innerHTML = '正在读取「' + esc(rp.name) + '」的规则清单，首次需从上游拉取明文，可能耗时几秒…';
+    $('rvList').innerHTML = '<div class="empty">加载中…</div>';
+    $('rvPager').innerHTML = '';
+    $('rvFoot').textContent = '';
+    $('rvSummary').innerHTML = '<div class="rv-name">' + esc(rp.name) + '</div><div class="rv-tags"><span class="badge muted">读取中…</span></div>';
+    MH.openHostModal('rpViewModal', '规则集明细：' + rp.name, true);
+    loadRPEntries(false);
+  }
+
+  function loadRPEntries(refresh) {
+    if (rv.busy) return;
+    rv.busy = true;
+    var btn = $('rvBtnReload');
+    if (btn) { btn.disabled = true; btn.textContent = refresh ? '拉取中…' : '重新拉取'; }
+    var url = 'api/rule-provider/entries?id=' + encodeURIComponent(rv.id) +
+      '&offset=' + rv.offset + '&limit=' + rv.limit +
+      (rv.q ? '&q=' + encodeURIComponent(rv.q) : '') + (refresh ? '&refresh=1' : '');
+
+    MH.api(url).then(function (res) {
+      rv.busy = false;
+      var p = res.provider || {};
+      rv.total = res.total || 0;
+      var diff = res.live_count && res.total && Math.abs(res.live_count - res.total) > Math.max(20, res.total * 0.05);
+      $('rvSummary').innerHTML =
+        '<div class="rv-name">' + esc(p.name || '') + '</div>' +
+        '<div class="rv-tags">' +
+          '<span class="badge blue">明文清单 ' + (res.total || 0).toLocaleString() + ' 条</span>' +
+          '<span class="badge ' + (res.live_count ? 'green' : 'muted') + '">内核生效 ' + (res.live_count || 0).toLocaleString() + ' 条</span>' +
+          '<span class="badge muted">' + (p.behavior === 'ipcidr' ? 'IP 网段' : '域名') + '</span>' +
+          '<span class="badge ' + (p.target === 'DIRECT' ? 'green' : 'violet') + '">走向 ' + esc(MH.targetLabel(p.target)) + '</span>' +
+        '</div>' +
+        '<div class="mini-muted rv-src" title="' + esc(p.list_url || '') + '">明文源：' + esc(p.list_url || '') + '</div>';
+
+      $('rvHint').innerHTML = diff
+        ? '<span class="badge amber">清单与内核生效条数有差异</span> 上游明文是归一化后的紧凑集合（合并子域、去重），内核按前缀树计数口径不同，属正常现象。'
+        : '清单来自上游明文（与 .mrs 同源），已缓存到内存盘，二次打开秒开。';
+
+      var items = res.items || [];
+      if (!items.length) {
+        $('rvList').innerHTML = '<div class="empty">' + (rv.q ? '没有匹配「' + esc(rv.q) + '」的条目' : '该规则集暂无可展示的条目') + '</div>';
+      } else {
+        var html = '';
+        items.forEach(function (it, k) {
+          var kind = entryKind(it);
+          html += '<div class="rv-row"><span class="rv-no">' + (rv.offset + k + 1) + '</span>' +
+            '<span class="rv-kind ' + kind.cls + '">' + kind.label + '</span>' +
+            '<span class="rv-val mono">' + esc(it) + '</span>' +
+            '<button type="button" class="btn ghost mini-btn rv-add" data-v="' + esc(it) + '" title="为该条目加一条更高优先级的自定义规则">加规则</button></div>';
+        });
+        $('rvList').innerHTML = html;
+        Array.prototype.forEach.call($('rvList').querySelectorAll('.rv-add'), function (b) {
+          b.onclick = function () { quickAddFromEntry(b.getAttribute('data-v'), p.target); };
+        });
+      }
+      renderRVPager(res);
+      $('rvFoot').textContent = '第 ' + (rv.offset + 1) + ' – ' + (rv.offset + items.length) + ' 条 / 共 ' + rv.total.toLocaleString() + ' 条';
+      MH.sync();
+    }).catch(function (e) {
+      rv.busy = false;
+      $('rvList').innerHTML = '<div class="empty">读取失败：' + esc(e.message) + '</div>';
+      $('rvHint').innerHTML = '该规则集的数据源可能不是可解析的文本格式，或当前网络无法访问上游。';
+    }).finally(function () {
+      if (btn) { btn.disabled = false; btn.textContent = '重新拉取'; }
+    });
+  }
+
+  function entryKind(v) {
+    var s = String(v || '');
+    if (s.indexOf('+.') === 0) return { cls: 'suffix', label: '后缀' };
+    if (s.indexOf('*.') === 0) return { cls: 'wild', label: '通配' };
+    if (s.indexOf('/') > 0) return { cls: 'cidr', label: '网段' };
+    if (s.indexOf('.') > 0) return { cls: 'exact', label: '精确' };
+    return { cls: 'other', label: '条目' };
+  }
+
+  function renderRVPager(res) {
+    var pages = Math.max(1, Math.ceil((res.total || 0) / rv.limit));
+    var cur = Math.floor(rv.offset / rv.limit);
+    var el = $('rvPager');
+    if (!el) return;
+    if (pages <= 1) { el.innerHTML = ''; return; }
+    el.innerHTML = '<span class="pager-info">第 ' + (cur + 1) + ' / ' + pages + ' 页</span>' +
+      '<span class="pager-nav">' +
+      '<button type="button" class="pg-btn" data-rvp="' + (cur - 1) + '" ' + (cur === 0 ? 'disabled' : '') + '>‹</button>' +
+      pageNumbersRV(cur, pages) +
+      '<button type="button" class="pg-btn" data-rvp="' + (cur + 1) + '" ' + (cur >= pages - 1 ? 'disabled' : '') + '>›</button>' +
+      '</span>';
+    Array.prototype.forEach.call(el.querySelectorAll('[data-rvp]'), function (b) {
+      b.onclick = function () {
+        var n = Number(b.getAttribute('data-rvp'));
+        if (n < 0) return;
+        rv.offset = n * rv.limit;
+        loadRPEntries(false);
+      };
+    });
+  }
+
+  function pageNumbersRV(cur, pages) {
+    var keep = {};
+    [0, 1, cur - 1, cur, cur + 1, pages - 2, pages - 1].forEach(function (n) {
+      if (n >= 0 && n < pages) keep[n] = 1;
+    });
+    var keys = Object.keys(keep).map(Number).sort(function (a, b) { return a - b; });
+    var out = '', prev = -2;
+    keys.forEach(function (n) {
+      if (n - prev > 1) out += '<span class="pg-gap">…</span>';
+      out += '<button type="button" class="pg-num' + (n === cur ? ' on' : '') + '" data-rvp="' + n + '">' + (n + 1) + '</button>';
+      prev = n;
+    });
+    return out;
+  }
+
+  // 上游 .mrs 本身不可改写，用更高优先级的自定义规则覆盖单条
+  function quickAddFromEntry(raw, rpTarget) {
+    var value = String(raw || '').trim();
+    var type = 'domain';
+    if (value.indexOf('+.') === 0) { value = value.slice(2); type = 'suffix'; }
+    else if (value.indexOf('*.') === 0) { value = value.slice(2); type = 'suffix'; }
+    else if (value.indexOf('/') > 0) { type = 'ipc'; }
+
+    var suggest = rpTarget === 'DIRECT' ? 'PROXY' : 'DIRECT';
+    MH.askConfirm({
+      title: '为该条目添加覆盖规则',
+      message: '远程规则集的条目由上游维护，不能直接改写。\n' +
+        '可以新增一条优先级更高的自定义规则来覆盖它：\n\n' +
+        '· 匹配方式：' + (TYPE_NAMES[type] || type) + '\n' +
+        '· 内容：' + value + '\n' +
+        '· 建议走向：' + MH.targetLabel(suggest) + '（与当前规则集走向相反）\n\n' +
+        '确定加入「① 自定义规则」顶部并立即生效？',
+      okText: '加入规则',
+      onConfirm: function () {
+        MH.api('api/rules/add', {
+          type: type, value: value, target: suggest, label: '覆盖规则集条目'
+        }).then(function () {
+          MH.toast('已置顶新增覆盖规则并热生效', 'ok');
+          view.rules.collapsed = false;
+          loadRules();
+          if (MH.refreshOverview) MH.refreshOverview();
+        }).catch(function (e) { MH.toast('添加失败：' + e.message, 'err'); });
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- 加载
   function loadRules() {
     return Promise.all([
       MH.api('api/rule-providers'),
+      MH.api('api/rule-providers/list').catch(function () { return null; }),
       MH.api('api/rules'),
       MH.api('api/scene-rules'),
       MH.api('api/device-policies'),
@@ -530,10 +1009,14 @@
     ]).then(function (res) {
       state.ruleProviders = res[0].rule_providers || [];
       state.rpProviderState = res[0].provider_state || {};
-      state.rules = (res[1].rules || []).map(function (r) { if (r.enabled === undefined) r.enabled = true; return r; });
-      state.defaultTarget = res[1].default_target || 'DIRECT';
-      state.sceneRules = res[2].scene_rules || [];
-      state.devicePolicies = (res[3].device_policies || []).map(function (dp) { if (dp.enabled === undefined) dp.enabled = true; return dp; });
+      var meta = {};
+      ((res[1] && res[1].providers) || []).forEach(function (p) { meta[p.id] = p; });
+      state.ruleProviders.forEach(function (rp) { rp.meta = meta[rp.id] || {}; });
+
+      state.rules = (res[2].rules || []).map(function (r) { if (r.enabled === undefined) r.enabled = true; return r; });
+      state.defaultTarget = res[2].default_target || 'DIRECT';
+      state.sceneRules = res[3].scene_rules || [];
+      state.devicePolicies = (res[4].device_policies || []).map(function (dp) { if (dp.enabled === undefined) dp.enabled = true; return dp; });
       renderRuleProviders();
       renderDevicePolicies();
       renderRulesTable();
@@ -571,17 +1054,22 @@
         item.enabled = state.devicePolicies[idx].enabled !== false;
         state.devicePolicies[idx] = item;
       } else {
-        // Update existing entry for same IP if present.
         var found = -1;
         state.devicePolicies.forEach(function (x, k) { if (x.ip === ip) found = k; });
         if (found >= 0) state.devicePolicies[found] = item;
         else state.devicePolicies.push(item);
+        view.devices.collapsed = false;
       }
       MH.closeHostModal('devPolicyModal');
       saveDevicePolicies(true);
     };
 
-    $('ruleSearch').oninput = renderRulesTable;
+    var searchEl = $('ruleSearch');
+    if (searchEl) searchEl.oninput = function () {
+      view.rules.collapsed = false;   // 搜索时自动展开，避免结果被折叠藏住
+      view.rules.page = 0;
+      renderRulesTable();
+    };
     $('btnOpenRuleModal').onclick = function () { openRuleModal(-1); };
     $('ruleModalType').onchange = updateRuleModalFields;
 
@@ -608,6 +1096,7 @@
         MH.api('api/rules/add', { type: 'src-ipc', value: sv, target: tgt, label: lbl }).then(function () {
           MH.closeHostModal('ruleModal');
           MH.toast('设备分流规则已置顶生效', 'ok');
+          view.rules.collapsed = false;
           loadRules();
           if (MH.refreshOverview) MH.refreshOverview();
         }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
@@ -619,6 +1108,7 @@
       MH.api('api/rules/add', { type: type, lines: raw, target: tgt, label: lbl }).then(function (r) {
         MH.closeHostModal('ruleModal');
         MH.toast('已置顶导入 ' + (r.added || 1) + ' 条规则并热生效', 'ok');
+        view.rules.collapsed = false;
         loadRules();
         if (MH.refreshOverview) MH.refreshOverview();
       }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
@@ -643,6 +1133,7 @@
           id: 'scene-' + Math.random().toString(36).slice(2, 8),
           name: name, description: desc, target: target, domains: domains, enabled: true, custom: true
         });
+        view.scenes.collapsed = false;
       }
       MH.closeHostModal('sceneModal');
       saveSceneRules(true);
@@ -684,9 +1175,40 @@
         behavior: beh, target: tgt, enabled: true,
         download_via: tgt === 'DIRECT' ? 'DIRECT' : 'PROXY', custom: true
       });
+      view.rp.collapsed = false;
       MH.closeHostModal('rpModal');
       saveRuleProviders(true);
     };
+
+    $('btnConfirmRpEdit').onclick = function () {
+      var id = $('reId').value;
+      var name = $('reName').value.trim();
+      var url = $('reUrl').value.trim();
+      if (!name) { MH.toast('请填写规则集名称', 'err'); return; }
+      if (!url || url.indexOf('http') !== 0) { MH.toast('数据源链接须以 http(s) 开头', 'err'); return; }
+      MH.api('api/rule-provider/edit', {
+        id: id, name: name, url: url,
+        behavior: $('reBehavior').value,
+        target: $('reTarget').value,
+        download_via: $('reVia').value,
+        description: $('reDesc').value.trim()
+      }).then(function (res) {
+        MH.closeHostModal('rpEditModal');
+        MH.toast((res && res.message) || '规则集设置已保存', 'ok');
+        loadRules();
+        if (MH.refreshOverview) MH.refreshOverview();
+      }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); });
+    };
+
+    $('rvBtnSearch').onclick = function () {
+      rv.q = ($('rvSearch').value || '').trim();
+      rv.offset = 0;
+      loadRPEntries(false);
+    };
+    $('rvSearch').onkeydown = function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); $('rvBtnSearch').click(); }
+    };
+    $('rvBtnReload').onclick = function () { rv.offset = 0; loadRPEntries(true); };
 
     var presetBusy = false;
     function runRPPreset(preset) {

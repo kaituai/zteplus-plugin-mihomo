@@ -1,4 +1,5 @@
-/* Tab 5: Proxy Settings (Runtime Status + Sniffer/QUIC/DelayURL + Notify Prefs + Core Mirror/Upload + Backup) */
+/* Tab: 内核设置（接管状态 + 局域网共享代理 + 分流识别参数 + 内核热升级）
+   告警开关已迁至 tab-alert.js，备份导入已迁至 tab-backup.js */
 (function () {
   'use strict';
   var MH = window.MH;
@@ -96,32 +97,12 @@
       $('inpDelayTestUrl').value = cs.delay_test_url || 'https://www.gstatic.com/generate_204';
       $('inpCoreMirror').value = cs.core_mirror_url || '';
 
-      var np = cs.notify_prefs || {};
-      $('swNotifyNode').checked = np.main_node_down !== false;
-      $('swNotifyCrash').checked = np.core_crash !== false;
-      $('swNotifySub').checked = np.sub_failure !== false;
-      $('swNotifyUpg').checked = np.core_upgrade !== false;
-
-      var nb = $('notifyStatusBadge');
-      if (nb) {
-        nb.className = 'badge ' + (cs.notify_enabled ? 'green' : 'muted');
-        nb.textContent = cs.notify_enabled ? '宿主通知已接通' : '宿主未配置通知';
-      }
-      $('coreSaveBadge').className = 'badge muted';
-      $('coreSaveBadge').textContent = '自动保存';
+      var nb2 = $('coreSaveBadge');
+      if (nb2) { nb2.className = 'badge muted'; nb2.textContent = '自动保存'; }
       MH.sync();
     });
     loadCoreVersion();
     if (MH.loadLanProxySettings) MH.loadLanProxySettings();
-  }
-
-  function collectNotifyPrefs() {
-    return {
-      main_node_down: $('swNotifyNode').checked,
-      core_crash: $('swNotifyCrash').checked,
-      sub_failure: $('swNotifySub').checked,
-      core_upgrade: $('swNotifyUpg').checked
-    };
   }
 
   function saveCoreSettings(payload, okMsg) {
@@ -129,7 +110,7 @@
     badge.className = 'badge blue'; badge.textContent = '正在保存…';
     return MH.api('api/core-settings', payload).then(function () {
       badge.className = 'badge green'; badge.textContent = '已保存生效';
-      MH.toast(okMsg || '代理设置已保存', 'ok');
+      MH.toast(okMsg || '内核设置已保存', 'ok');
       if (MH.refreshOverview) MH.refreshOverview();
     }).catch(function (e) {
       badge.className = 'badge red'; badge.textContent = '保存失败';
@@ -145,13 +126,7 @@
           reject_quic: $('swQuic').checked,
           tcp_concurrent: $('swTcpConcurrent').checked,
           unified_delay: $('swUnifiedDelay').checked
-        }, '代理设置已热生效');
-      };
-    });
-
-    d.querySelectorAll('.notify-auto-save').forEach(function (el) {
-      el.onchange = function () {
-        saveCoreSettings({ notify_prefs: collectNotifyPrefs() }, '通知告警开关已保存');
+        }, '内核参数已热生效');
       };
     });
 
@@ -168,18 +143,6 @@
         return;
       }
       saveCoreSettings({ core_mirror_url: m }, m ? '已保存自定义下载加速镜像' : '已恢复默认加速源');
-    };
-
-    $('btnTestNotify').onclick = function () {
-      var btn = $('btnTestNotify');
-      btn.disabled = true; btn.textContent = '发送中…';
-      MH.api('api/notify/test', {}).then(function (res) {
-        MH.toast((res && res.message) || '测试通知已发送', 'ok');
-      }).catch(function (e) {
-        MH.toast('发送失败：' + e.message, 'err');
-      }).finally(function () {
-        btn.disabled = false; btn.textContent = '发送测试通知';
-      });
     };
 
     $('btnCheckCoreVer').onclick = function () {
@@ -249,44 +212,6 @@
       });
     };
 
-    // JSON settings export/import links
-    $('btnExportSettings').href = MH.base + '/api/settings/export';
-    $('btnExportYaml').href = MH.base + '/api/config/export';
-    $('btnImportSettings').onclick = function () { $('inpImportFile').click(); };
-    $('inpImportFile').onchange = function (ev) {
-      var file = ev.target.files && ev.target.files[0];
-      ev.target.value = '';
-      if (!file) return;
-      var reader = new FileReader();
-      reader.onload = function () {
-        var text = String(reader.result || '');
-        MH.askConfirm({
-          title: '导入插件配置备份',
-          message: '即将用「' + file.name + '」覆盖当前所有代理分组、订阅源、手动节点与分流规则，并立即热重载生效。确定继续？',
-          okText: '确认导入',
-          danger: true,
-          onConfirm: function () {
-            fetch(MH.base + '/api/settings/import', {
-              method: 'POST', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: text
-            }).then(function (r) {
-              return r.json().then(function (j) {
-                if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
-                return j;
-              });
-            }).then(function (res) {
-              MH.toast((res && res.message) || '配置备份已导入并热生效', 'ok');
-              MH.ensureGroupNames().then(function () {
-                if (MH.refreshOverview) MH.refreshOverview();
-                loadSettingsTab();
-              });
-            }).catch(function (e) { MH.toast('导入失败：' + e.message, 'err'); });
-          }
-        });
-      };
-      reader.readAsText(file);
-    };
   }
 
   MH.loadSettingsTab = loadSettingsTab;

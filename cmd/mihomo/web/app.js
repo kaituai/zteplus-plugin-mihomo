@@ -84,7 +84,9 @@
     proxy: '一站式管理分组、成员、切换与测速',
     pool: '管理多格式订阅源与全协议手动节点',
     rules: '自定义置顶 · 支持设备/场景/MRS',
-    corecfg: '接管诊断 · 测速地址 · 热升级与备份'
+    alert: '告警开关 · 推送通道 · 异常线索',
+    corecfg: '接管诊断 · 共享代理 · 内核热升级',
+    backup: '导出导入 · 迁移与排错'
   };
 
   function switchTabLoad() {
@@ -101,8 +103,12 @@
       Promise.all([MH.ensureGroupNames(), MH.loadProxiesOnly()]).then(function () { MH.loadPool(); });
     } else if (state.currentTab === 'rules') {
       MH.ensureGroupNames().then(MH.loadRules);
+    } else if (state.currentTab === 'alert') {
+      if (MH.loadAlertTab) MH.loadAlertTab();
     } else if (state.currentTab === 'corecfg') {
       MH.loadSettingsTab();
+    } else if (state.currentTab === 'backup') {
+      if (MH.loadBackupTab) MH.loadBackupTab();
     }
     MH.sync();
   }
@@ -188,6 +194,8 @@
   MH.initNodesTab();
   MH.initRulesTab();
   MH.initSettingsTab();
+  if (MH.initAlertTab) MH.initAlertTab();
+  if (MH.initBackupTab) MH.initBackupTab();
   if (MH.initToolsTab) MH.initToolsTab();
   MH.initAllCustomSelects();
   if (MH.startBuildWatcher) MH.startBuildWatcher();
