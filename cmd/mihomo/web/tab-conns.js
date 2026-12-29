@@ -96,8 +96,8 @@
         '<td class="col-nowrap">' + deviceCellHtml(srcIp) + '</td>' +
         '<td><div class="mono cell-clip clip-host" title="' + esc(host + dstPort) + '"><b>' + esc(host) + '</b><span class="muted">' + esc(dstPort) + '</span></div>' +
           (meta.host && meta.destinationIP ? '<div class="mini-muted mono col-nowrap">' + esc(meta.destinationIP) + '</div>' : '') + '</td>' +
-        '<td><span class="rule-type-pill cell-clip clip-rule" title="' + esc(ruleText) + '">' + esc(ruleText) + '</span></td>' +
-        '<td class="col-nowrap"><span class="badge ' + badgeCls + '">' + badgeTxt + '</span> <small class="muted cell-clip clip-chain" title="' + esc(chainText) + '">' + esc(chainText) + '</small></td>' +
+        '<td class="conn-rule-route"><div class="conn-rule-line" title="' + esc(ruleText) + '">' + esc(ruleText) + '</div>' +
+          '<div class="conn-route-line"><span class="badge ' + badgeCls + '">' + badgeTxt + '</span><small class="cell-clip" style="max-width:170px" title="' + esc(chainText) + '">' + esc(chainText) + '</small></div></td>' +
         '<td class="mono col-nowrap">' + MH.fmtBytes(c.download || 0) + '<div class="mini-muted">↑ ' + MH.fmtBytes(c.upload || 0) + '</div></td>' +
         '<td class="col-nowrap"><div class="row-actions">' +
           '<button type="button" class="btn primary mini-btn c-qrule" data-id="' + esc(c.id || '') + '" data-host="' + esc(meta.host || '') + '" data-ip="' + esc(meta.destinationIP || '') + '" data-src="' + esc(srcIp) + '" title="快捷加入置顶自定义规则">加规则</button>' +
@@ -108,7 +108,7 @@
     if (subView === 'conns') {
       $('connSummary').textContent = '共 ' + list.length + ' 条活动连接（代理 ' + proxyN + ' / 直连 ' + (list.length - proxyN) + '），显示 ' + shown + ' 条' + (connPaused ? ' · 已暂停' : '');
     }
-    $('connBody').innerHTML = html || '<tr><td colspan="6" class="empty">暂无匹配的活动连接</td></tr>';
+    $('connBody').innerHTML = html || '<tr><td colspan="5" class="empty">暂无匹配的活动连接</td></tr>';
 
     var tbody = $('connBody');
     Array.prototype.forEach.call(tbody.querySelectorAll('.c-close'), function (b) {
