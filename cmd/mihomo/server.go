@@ -96,8 +96,9 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/rule-providers/refresh", a.handleRuleProvidersRefresh)
 
 	// Live connections & core logs
-	mux.HandleFunc("GET /api/connections", a.handleConnections)
+	mux.HandleFunc("GET /api/connections", a.handleConnectionsWithRates)
 	mux.HandleFunc("POST /api/connections/close", a.handleConnectionClose)
+	mux.HandleFunc("POST /api/group/bandwidth-auto", a.handleGroupBandwidthAuto)
 	mux.HandleFunc("GET /api/logs", a.handleLogsGet)
 	mux.HandleFunc("POST /api/logs/clear", a.handleLogsClear)
 	mux.HandleFunc("GET /api/logs/stream", a.handleLogsStream)
@@ -1380,6 +1381,8 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 		"core_mirror_url": a.settings.CoreMirrorURL,
 		"notify_prefs":    a.settings.Notify,
 		"notify_enabled":  a.notify.Enabled(),
+		"tcp_concurrent":  a.settings.TCPConcurrent,
+		"unified_delay":   a.settings.UnifiedDelay,
 	})
 }
 
@@ -1391,6 +1394,8 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		DelayTestURL   string              `json:"delay_test_url"`
 		CoreMirrorURL  *string             `json:"core_mirror_url"`
 		NotifyPrefs    *config.NotifyPrefs `json:"notify_prefs"`
+		TCPConcurrent  *bool               `json:"tcp_concurrent"`
+		UnifiedDelay   *bool               `json:"unified_delay"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1404,6 +1409,14 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.RejectQUIC != nil && a.settings.RejectQUIC != *req.RejectQUIC {
 		a.settings.RejectQUIC = *req.RejectQUIC
+		needReload = true
+	}
+	if req.TCPConcurrent != nil && a.settings.TCPConcurrent != *req.TCPConcurrent {
+		a.settings.TCPConcurrent = *req.TCPConcurrent
+		needReload = true
+	}
+	if req.UnifiedDelay != nil && a.settings.UnifiedDelay != *req.UnifiedDelay {
+		a.settings.UnifiedDelay = *req.UnifiedDelay
 		needReload = true
 	}
 	if strings.TrimSpace(req.DefaultTarget) != "" && a.settings.DefaultTarget != strings.TrimSpace(req.DefaultTarget) {

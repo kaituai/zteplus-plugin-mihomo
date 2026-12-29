@@ -40,6 +40,9 @@ func TestBuildMihomoConfigSecurityAndGroups(t *testing.T) {
 	if !strings.Contains(text, "type: file") {
 		t.Fatalf("subscription providers must use type: file managed by companion:\n%s", text)
 	}
+	if !strings.Contains(text, "tcp-concurrent: true") || !strings.Contains(text, "unified-delay: true") || !strings.Contains(text, "tolerance: 80") {
+		t.Fatalf("expected speed knobs enabled by default:\n%s", text)
+	}
 	if !strings.Contains(text, "override-destination: true") || !strings.Contains(text, "force-dns-mapping: true") {
 		t.Fatalf("sniffer must enable override-destination & force-dns-mapping:\n%s", text)
 	}

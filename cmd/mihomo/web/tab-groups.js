@@ -82,6 +82,7 @@
 
       var metaBits = ['当前：<b>' + esc(now || '-') + '</b>', '共 ' + all.length + ' 项'];
       if (g.use && g.use.length) metaBits.push('订阅：' + (g.use.indexOf('all-providers') >= 0 ? '全部启用订阅' : g.use.length + ' 个'));
+      if (g.bandwidth_auto) metaBits.push('<span class="badge violet">带宽自动优选已开</span>');
       if (g.filter) metaBits.push('筛选：<code>' + esc(g.filter) + '</code>');
       if (g.exclude_filter) metaBits.push('排除：<code>' + esc(g.exclude_filter) + '</code>');
 
@@ -98,6 +99,9 @@
       html += '<button type="button" class="btn mini-btn test-g-btn" data-group="' + esc(g.name) + '">测延迟</button>';
       html += '<button type="button" class="btn mini-btn bw-g-btn" data-group="' + esc(g.name) + '" title="独立测速通道实测本组节点下载带宽，不影响当前选中出口">测带宽</button>';
       html += '<button type="button" class="btn mini-btn exit-g-btn" data-group="' + esc(g.name) + '" title="探测本组节点真实落地出口 IP 与国家/运营商归属">查落地</button>';
+      if (isSelect) {
+        html += '<button type="button" class="btn ' + (g.bandwidth_auto ? 'primary ' : '') + 'mini-btn bw-auto-btn" data-group="' + esc(g.name) + '" title="按真实下载带宽自动优选最快节点（每 10 分钟检查一次，仅慢于最快节点一半以上才切换，防抖动）">' + (g.bandwidth_auto ? '带宽优选✓' : '带宽优选') + '</button>';
+      }
       html += '<button type="button" class="btn mini-btn g-pick-btn" data-group="' + esc(g.name) + '">挑成员</button>';
       html += '<button type="button" class="btn ghost mini-btn g-edit-btn" data-group="' + esc(g.name) + '">编辑</button>';
       if (!isBuiltin) {
@@ -168,6 +172,18 @@
           MH.toast((res && res.message) || ('已开始探测「' + gn + '」节点落地 IP'), 'ok');
           pollExitProbe();
         }).catch(function (e) { MH.toast('落地探测启动失败：' + e.message, 'err'); loadGroups(false); });
+      };
+    });
+    Array.prototype.forEach.call(gl.querySelectorAll('.bw-auto-btn'), function (btn) {
+      btn.onclick = function () {
+        var gn = btn.getAttribute('data-group');
+        btn.disabled = true; btn.textContent = '测速评估中…';
+        MH.api('api/group/bandwidth-auto', { group: gn }).then(function () {
+          MH.toast('已开始实测「' + gn + '」节点下载带宽并优选最快线路（后台 10 分钟自动巡检）', 'ok');
+          setTimeout(function () {
+            loadGroups(false);
+          }, 1800);
+        }).catch(function (e) { MH.toast('触发失败：' + e.message, 'err'); btn.disabled = false; });
       };
     });
     Array.prototype.forEach.call(gl.querySelectorAll('.g-pick-btn'), function (btn) {
@@ -332,6 +348,7 @@
     $('groupModalExclude').value = (g && g.exclude_filter) || '';
     $('groupModalUrl').value = (g && g.url) || 'https://www.gstatic.com/generate_204';
     $('groupModalInterval').value = (g && g.interval) || 180;
+    $('groupModalTolerance').value = (g && g.tolerance !== undefined) ? g.tolerance : 80;
     toggleGroupAutoFields();
 
     var curUse = (g && g.use) || [];
@@ -458,7 +475,9 @@
         filter: $('groupModalFilter').value.trim(),
         exclude_filter: $('groupModalExclude').value.trim(),
         url: $('groupModalUrl').value.trim(),
-        interval: Number($('groupModalInterval').value) || 180
+        interval: Number($('groupModalInterval').value) || 180,
+        tolerance: Math.max(0, Number($('groupModalTolerance').value) || 0),
+        bandwidth_auto: !!(oldG && oldG.bandwidth_auto)
       }).then(function () {
         MH.closeHostModal('groupModal');
         MH.toast('分组「' + name + '」已保存并热生效', 'ok');
@@ -502,7 +521,7 @@
         filter: g.filter || '',
         exclude_filter: g.exclude_filter || '',
         url: g.url || '',
-        interval: g.interval || 180
+        interval: g.interval || 180, tolerance: (g.tolerance !== undefined ? g.tolerance : 80), bandwidth_auto: !!g.bandwidth_auto
       }).then(function () {
         MH.closeHostModal('groupPickModal');
         MH.toast('已更新分组「' + gname + '」的 ' + chosen.length + ' 个成员', 'ok');

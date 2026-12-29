@@ -141,6 +141,7 @@ type ProxyGroupSpec struct {
 	URL           string   `json:"url,omitempty"`
 	Interval      int      `json:"interval,omitempty"`
 	Tolerance     int      `json:"tolerance,omitempty"`
+	BandwidthAuto bool     `json:"bandwidth_auto,omitempty"` // companion-driven throughput-aware auto-select
 }
 
 // ManualNode stores a user-added manual proxy share link without losing protocol parameters.
@@ -185,6 +186,8 @@ type Settings struct {
 	Notify         NotifyPrefs        `json:"notify_prefs"`
 	SnifferEnabled bool               `json:"sniffer_enabled"`
 	RejectQUIC     bool               `json:"reject_quic"`
+	TCPConcurrent  bool               `json:"tcp_concurrent"`
+	UnifiedDelay   bool               `json:"unified_delay"`
 
 	// Legacy fields retained only for transparent one-time migration from v0.1.x.
 	LegacyProxyDomains  string `json:"proxy_domains,omitempty"`
@@ -205,6 +208,8 @@ func Default() Settings {
 		DelayTestURL:   "https://www.gstatic.com/generate_204",
 		Notify:         NotifyPrefs{CoreCrash: true, SubFailure: true, CoreUpgrade: true, MainNodeDown: true},
 		SnifferEnabled: true,
+		TCPConcurrent:  true,
+		UnifiedDelay:   true,
 		Groups: []ProxyGroupSpec{
 			{
 				Name:     "PROXY",
@@ -219,7 +224,7 @@ func Default() Settings {
 				Use:       []string{"all-providers"},
 				URL:       "https://www.gstatic.com/generate_204",
 				Interval:  180,
-				Tolerance: 50,
+				Tolerance: 80,
 			},
 		},
 	}
@@ -299,6 +304,10 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.SnifferEnabled)
 	case "reject_quic":
 		_ = json.Unmarshal(v, &s.RejectQUIC)
+	case "tcp_concurrent":
+		_ = json.Unmarshal(v, &s.TCPConcurrent)
+	case "unified_delay":
+		_ = json.Unmarshal(v, &s.UnifiedDelay)
 	case "migrated_v1":
 		_ = json.Unmarshal(v, &s.MigratedV1)
 	case "proxy_mode":
@@ -508,11 +517,12 @@ func (s *Settings) Normalize() {
 		default:
 			g.Type = GroupTypeSelect
 		}
-		if g.Interval <= 0 {
-			g.Interval = 180
-		}
+		g.Interval = max(30, g.Interval)
 		if g.URL == "" {
 			g.URL = s.DelayTestURL
+		}
+		if g.Tolerance <= 0 && g.Type == GroupTypeURLTest {
+			g.Tolerance = 80
 		}
 		g.Filter = strings.TrimSpace(g.Filter)
 		g.ExcludeFilter = strings.TrimSpace(g.ExcludeFilter)

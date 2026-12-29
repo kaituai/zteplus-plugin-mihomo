@@ -91,6 +91,8 @@
     MH.api('api/core-settings').then(function (cs) {
       $('swSniffer').checked = !!cs.sniffer_enabled;
       $('swQuic').checked = !!cs.reject_quic;
+      $('swTcpConcurrent').checked = cs.tcp_concurrent !== false;
+      $('swUnifiedDelay').checked = cs.unified_delay !== false;
       $('inpDelayTestUrl').value = cs.delay_test_url || 'https://www.gstatic.com/generate_204';
       $('inpCoreMirror').value = cs.core_mirror_url || '';
 
@@ -139,7 +141,9 @@
       el.onchange = function () {
         saveCoreSettings({
           sniffer_enabled: $('swSniffer').checked,
-          reject_quic: $('swQuic').checked
+          reject_quic: $('swQuic').checked,
+          tcp_concurrent: $('swTcpConcurrent').checked,
+          unified_delay: $('swUnifiedDelay').checked
         }, '代理设置已热生效');
       };
     });

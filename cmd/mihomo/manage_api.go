@@ -38,6 +38,7 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 		URL           string   `json:"url"`
 		Interval      int      `json:"interval"`
 		Tolerance     int      `json:"tolerance"`
+		BandwidthAuto bool     `json:"bandwidth_auto"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)

@@ -223,10 +223,14 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 				u = s.DelayTestURL
 			}
 			item["url"] = u
-			item["interval"] = gs.Interval
+			item["interval"] = max(30, gs.Interval)
 			item["lazy"] = false
 			if gs.Type == config.GroupTypeURLTest {
-				item["tolerance"] = max(0, gs.Tolerance)
+				tol := gs.Tolerance
+				if tol == 0 {
+					tol = 80 // anti-flapping default: avoid switching exit IP on tiny 5ms noise
+				}
+				item["tolerance"] = tol
 			}
 			if gs.Type == config.GroupTypeLoadBal {
 				item["strategy"] = "consistent-hashing"
@@ -296,16 +300,22 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		},
 	}
 
+	// Keep TCPConcurrent and UnifiedDelay enabled by default for faster dialing & consistent latency comparison.
 	cfg := map[string]any{
-		"redir-port":          redirPort,
-		"allow-lan":           true,
-		"bind-address":        "*",
-		"listeners":           listeners,
-		"mode":                s.CoreMode,
-		"log-level":           "info",
-		"ipv6":                false,
-		"external-controller": fmt.Sprintf("127.0.0.1:%d", ctlPort),
-		"secret":              secret,
+		"redir-port":                redirPort,
+		"allow-lan":                 true,
+		"bind-address":              "*",
+		"listeners":                 listeners,
+		"mode":                      s.CoreMode,
+		"log-level":                 "info",
+		"ipv6":                      false,
+		"tcp-concurrent":            s.TCPConcurrent,
+		"unified-delay":             s.UnifiedDelay,
+		"global-client-fingerprint": "chrome",
+		"keep-alive-idle":           30,
+		"keep-alive-interval":       15,
+		"external-controller":       fmt.Sprintf("127.0.0.1:%d", ctlPort),
+		"secret":                    secret,
 		"profile": map[string]any{
 			"store-selected": true,
 			"store-fake-ip":  true,
@@ -324,18 +334,36 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		cfg["rule-providers"] = comp.RuleProviders
 	}
 
-	// Enable TLS/HTTP SNI sniffing with override-destination whenever Sniffer is enabled OR per-device proxy rules exist,
-	// so polluted domestic DNS IPs redirected from LAN devices are rewritten back to real SNI domains for clean remote resolution.
-	if s.SnifferEnabled || len(comp.ProxySrcCIDRs) > 0 {
+	// Enable TLS/HTTP Sniffer for domain-based rules. Only enable `parse-pure-ip` when per-device proxy rules
+	// exist (redirected raw IPs need SNI recovery); otherwise restrict to standard web ports to save CPU.
+	hasDeviceProxy := false
+	for _, dp := range s.DevicePolicies {
+		if dp.Enabled && (dp.Mode == config.DeviceModeGlobal || dp.Mode == config.DeviceModeOversea) {
+			hasDeviceProxy = true
+			break
+		}
+	}
+	if s.SnifferEnabled || hasDeviceProxy {
+		var tlsPorts, httpPorts, quicPorts []int
+		if hasDeviceProxy {
+			// Proxy-scoped sniffing runs on connections entering redir-port, keep standard ports broad enough.
+			tlsPorts = []int{443, 8443}
+			httpPorts = []int{80, 8080}
+			quicPorts = []int{443, 8443}
+		} else {
+			tlsPorts = []int{443, 8443}
+			httpPorts = []int{80, 8080}
+			quicPorts = []int{443}
+		}
 		cfg["sniffer"] = map[string]any{
 			"enable":               true,
 			"force-dns-mapping":    true,
-			"parse-pure-ip":        true,
+			"parse-pure-ip":        hasDeviceProxy,
 			"override-destination": true,
 			"sniff": map[string]any{
-				"HTTP": map[string]any{"ports": []int{80, 8080}, "override-destination": true},
-				"TLS":  map[string]any{"ports": []int{443, 8443}},
-				"QUIC": map[string]any{"ports": []int{443, 8443}},
+				"HTTP": map[string]any{"ports": httpPorts, "override-destination": true},
+				"TLS":  map[string]any{"ports": tlsPorts},
+				"QUIC": map[string]any{"ports": quicPorts},
 			},
 		}
 	}

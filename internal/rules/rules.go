@@ -167,6 +167,17 @@ type CompileOutput struct {
 func Compile(s config.Settings) CompileOutput {
 	out := CompileOutput{RuleProviders: map[string]any{}}
 
+	// System captive-portal / connectivity-check domains MUST return real IPs so phones/PCs never
+	// show "connected to Wi-Fi but no internet" false-alarms when routed or intercepted.
+	var fakeFilterRaw []string
+	for _, d := range []string{
+		"connectivitycheck.gstatic.com", "connect.rom.miui.com", "captive.apple.com",
+		"www.msftconnecttest.com", "www.msftncsi.com", "connectivitycheck.android.com",
+	} {
+		fakeFilterRaw = append(fakeFilterRaw, "DOMAIN,"+d+",real-ip")
+		out.MihomoRules = append(out.MihomoRules, "DOMAIN,"+d+",DIRECT")
+	}
+
 	// Hard intranet locks (always first in both rules and FakeIPFilter).
 	out.MihomoRules = append(out.MihomoRules, "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
 	for _, p := range PrivateIPv4Prefixes() {
@@ -177,7 +188,7 @@ func Compile(s config.Settings) CompileOutput {
 	}
 	for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
 		out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+d+",DIRECT")
-		out.FakeIPFilter = append(out.FakeIPFilter, "DOMAIN-SUFFIX,"+d+",real-ip")
+		fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+d+",real-ip")
 	}
 
 	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
@@ -258,9 +269,9 @@ func Compile(s config.Settings) CompileOutput {
 			}
 		default:
 			if tgt == "DIRECT" || tgt == "REJECT" {
-				out.FakeIPFilter = append(out.FakeIPFilter, m+",real-ip")
+				fakeFilterRaw = append(fakeFilterRaw, m+",real-ip")
 			} else {
-				out.FakeIPFilter = append(out.FakeIPFilter, m+",fake-ip")
+				fakeFilterRaw = append(fakeFilterRaw, m+",fake-ip")
 			}
 		}
 		out.MihomoRules = append(out.MihomoRules, line)
@@ -283,7 +294,7 @@ func Compile(s config.Settings) CompileOutput {
 			if sc.Target == "DIRECT" || sc.Target == "REJECT" {
 				action = "real-ip"
 			}
-			out.FakeIPFilter = append(out.FakeIPFilter, m+","+action)
+			fakeFilterRaw = append(fakeFilterRaw, m+","+action)
 		}
 	}
 
@@ -313,7 +324,7 @@ func Compile(s config.Settings) CompileOutput {
 			if tgt == "DIRECT" || tgt == "REJECT" {
 				action = "real-ip"
 			}
-			out.FakeIPFilter = append(out.FakeIPFilter, "RULE-SET,"+rp.ID+","+action)
+			fakeFilterRaw = append(fakeFilterRaw, "RULE-SET,"+rp.ID+","+action)
 		}
 	}
 
@@ -330,26 +341,39 @@ func Compile(s config.Settings) CompileOutput {
 	out.MihomoRules = append(out.MihomoRules, "MATCH,"+dt)
 
 	// Finalize Fake-IP tail and iptables lists based on CoreMode.
+	dtTailDirect := dt == "DIRECT" || dt == "REJECT"
 	switch s.CoreMode {
 	case config.CoreModeDirect:
-		// Master switch OFF: disable Fake-IP and custom redirects completely -> 100% stock FFE direct.
-		out.FakeIPFilter = []string{"MATCH,real-ip"}
-		return out
+		fakeFilterRaw = []string{"MATCH,real-ip"}
 	case config.CoreModeGlobal:
-		// Global proxy: keep intranet real-ip (already at top of FakeIPFilter), route everything else to Fake-IP.
-		globalFilter := make([]string, 0, 8)
+		globalFilter := []string{}
 		for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
 			globalFilter = append(globalFilter, "DOMAIN-SUFFIX,"+d+",real-ip")
 		}
-		// Keep explicit DIRECT device/domain locks? In global mode only intranet stays direct.
 		globalFilter = append(globalFilter, "MATCH,fake-ip")
-		out.FakeIPFilter = globalFilter
+		fakeFilterRaw = globalFilter
 	default:
-		if dt == "DIRECT" || dt == "REJECT" {
-			out.FakeIPFilter = append(out.FakeIPFilter, "MATCH,real-ip")
+		if dtTailDirect {
+			fakeFilterRaw = append(fakeFilterRaw, "MATCH,real-ip")
 		} else {
-			out.FakeIPFilter = append(out.FakeIPFilter, "MATCH,fake-ip")
+			fakeFilterRaw = append(fakeFilterRaw, "MATCH,fake-ip")
 		}
+	}
+
+	// Deduplicate FakeIPFilter while preserving first-seen priority.
+	seenFF := map[string]bool{}
+	var cleanFF []string
+	for _, item := range fakeFilterRaw {
+		if item == "" || seenFF[item] {
+			continue
+		}
+		seenFF[item] = true
+		cleanFF = append(cleanFF, item)
+	}
+	out.FakeIPFilter = cleanFF
+
+	if s.CoreMode == config.CoreModeDirect {
+		return out
 	}
 
 	for c := range directCIDRSet {

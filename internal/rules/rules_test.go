@@ -106,3 +106,34 @@ func TestDevicePoliciesPriorityAndKeywordRule(t *testing.T) {
 		t.Fatalf("expected keyword rule match for api.openai.com, got %s %v", kwTarget, kwFake)
 	}
 }
+
+func TestFakeIPFilterDedupAndCaptivePortal(t *testing.T) {
+	s := config.Default()
+	s.Rules = []config.RuleItem{
+		{Type: "suffix", Value: "play.google.com", Target: "PROXY", Enabled: true},
+		{Type: "suffix", Value: "play.google.com", Target: "PROXY", Enabled: true},
+	}
+	s.SceneRules = []config.SceneRuleSpec{
+		{ID: "sc-1", Name: "Play", Enabled: true, Target: "PROXY", Domains: []string{"play.google.com"}},
+	}
+	s.Normalize()
+	out := Compile(s)
+	count := 0
+	for _, f := range out.FakeIPFilter {
+		if f == "DOMAIN-SUFFIX,play.google.com,fake-ip" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected deduplicated FakeIPFilter entry once, got %d: %v", count, out.FakeIPFilter)
+	}
+	foundCaptive := false
+	for _, f := range out.FakeIPFilter {
+		if f == "DOMAIN,connectivitycheck.gstatic.com,real-ip" {
+			foundCaptive = true
+		}
+	}
+	if !foundCaptive {
+		t.Fatalf("expected captive portal connectivity-check domain excluded from Fake-IP")
+	}
+}

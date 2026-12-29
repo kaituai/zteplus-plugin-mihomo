@@ -68,6 +68,8 @@ type App struct {
 	fw          *firewall.Manager
 	notify      *Notifier
 	logBuf      *LogBuffer
+	connRates   *rateTracker
+	bwAutoJob   bandwidthAutoJob
 	benchSlotMu sync.Mutex
 	benchJob    benchJob
 	exitJob     exitJob
@@ -121,6 +123,7 @@ func main() {
 	a.fw = &firewall.Manager{LanIface: a.lanBridge, RedirPort: a.redirPort}
 	a.notify = NewNotifier()
 	a.logBuf = NewLogBuffer(400)
+	a.connRates = newRateTracker()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -163,6 +166,7 @@ func main() {
 	}
 	go a.runSubscriptionScheduler(ctx)
 	go a.runMainNodeMonitor(ctx)
+	go a.runBandwidthAutoLoop(ctx)
 
 	mux := a.routes()
 	// Bind Web UI strictly to 127.0.0.1 (accessed via ZTEPlus host reverse proxy with auth & CSRF protection).
@@ -480,6 +484,10 @@ func (a *App) applyEngine(ctx context.Context) error {
 		}
 	}
 	return fmt.Errorf("hot reload config: %w", reloadErr)
+}
+
+func saveSettingsOnly(s config.Settings) error {
+	return config.SaveUser(getenv("RPKG_DATA_DIR", "/tmp"), s)
 }
 
 func (a *App) saveCurrentSettings() {

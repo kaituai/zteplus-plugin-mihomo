@@ -10,7 +10,8 @@
   var subView = 'conns'; // "conns" | "logs"
   var connFilter = 'all';
   var connDevice = 'all';
-  var connSort = 'down';
+  var connSort = 'rate';
+  var lastRates = { per_conn: {}, per_dev: {} };
   var connPaused = false;
   var lastConnsList = [];
   var qrIPValue = '';
@@ -55,7 +56,14 @@
   function renderConnsRows() {
     updateDeviceFilterOptions();
     var list = (lastConnsList || []).slice();
-    if (connSort === 'down') {
+    var rates = lastRates || { per_conn: {}, per_dev: {} };
+    if (connSort === 'rate') {
+      list.sort(function (a, b) {
+        var ra = (rates.per_conn || {})[a.id] || [0, 0];
+        var rb = (rates.per_conn || {})[b.id] || [0, 0];
+        return (rb[0] + rb[1]) - (ra[0] + ra[1]);
+      });
+    } else if (connSort === 'down') {
       list.sort(function (a, b) { return ((b.download || 0) + (b.upload || 0)) - ((a.download || 0) + (a.upload || 0)); });
     } else {
       list.sort(function (a, b) { return String(b.start || '').localeCompare(String(a.start || '')); });
@@ -91,6 +99,7 @@
       shown++;
       var badgeCls = isReject ? 'red' : (isDirect ? 'green' : 'blue');
       var badgeTxt = isReject ? '拦截' : (isDirect ? '直连' : '代理');
+      var cr = (rates.per_conn || {})[c.id] || [0, 0];
 
       html += '<tr>' +
         '<td class="col-nowrap">' + deviceCellHtml(srcIp) + '</td>' +
@@ -98,7 +107,7 @@
           (meta.host && meta.destinationIP ? '<div class="mini-muted mono col-nowrap">' + esc(meta.destinationIP) + '</div>' : '') + '</td>' +
         '<td class="conn-rule-route"><div class="conn-rule-line">' + esc(ruleText) + '</div>' +
           '<div class="conn-route-line"><span class="badge ' + badgeCls + '">' + badgeTxt + '</span><span class="conn-chain-full">' + esc(chainText) + '</span></div></td>' +
-        '<td class="mono col-nowrap">' + MH.fmtBytes(c.download || 0) + '<div class="mini-muted">↑ ' + MH.fmtBytes(c.upload || 0) + '</div></td>' +
+        '<td class="mono col-nowrap conn-rate-cell" title="累计流量 ↓ ' + MH.fmtBytes(c.download || 0) + ' / ↑ ' + MH.fmtBytes(c.upload || 0) + '"><div><b>↓ ' + MH.fmtSpeed(cr[0] || 0) + '</b></div><div class="mini-muted">↑ ' + MH.fmtSpeed(cr[1] || 0) + '</div></td>' +
         '<td class="col-nowrap"><div class="row-actions">' +
           '<button type="button" class="btn primary mini-btn c-qrule" data-id="' + esc(c.id || '') + '" data-host="' + esc(meta.host || '') + '" data-ip="' + esc(meta.destinationIP || '') + '" data-src="' + esc(srcIp) + '" title="快捷加入置顶自定义规则">加规则</button>' +
           '<button type="button" class="btn ghost mini-btn c-close" data-id="' + esc(c.id || '') + '">断开</button>' +
@@ -128,7 +137,38 @@
         );
       };
     });
+    renderTopDevices(rates);
     MH.sync();
+  }
+
+  function renderTopDevices(rates) {
+    var bar = $('topDevicesBar');
+    if (!bar) return;
+    var arr = [];
+    var devRates = (rates && rates.per_dev) || {};
+    Object.keys(devRates).forEach(function (ip) {
+      var pair = devRates[ip] || [0, 0];
+      var speed = (pair[0] || 0) + (pair[1] || 0);
+      if (speed > 1024) {
+        arr.push({ ip: ip, speed: speed, down: pair[0] || 0, up: pair[1] || 0 });
+      }
+    });
+    arr.sort(function (a, b) { return b.speed - a.speed; });
+    arr = arr.slice(0, 5);
+    if (!arr.length) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    bar.style.display = '';
+    var html = '<span class="top-dev-label">当前流量大户 Top ' + arr.length + '</span>';
+    arr.forEach(function (it, idx) {
+      var nm = (state.deviceMap[it.ip] && state.deviceMap[it.ip].name) || it.ip;
+      html += '<span class="top-dev-pill" title="' + esc(nm + ' (' + it.ip + ') ↓ ' + MH.fmtSpeed(it.down) + ' / ↑ ' + MH.fmtSpeed(it.up)) + '">' +
+        '<b>' + (idx + 1) + '.</b> ' + esc(nm) +
+        ' <span class="top-dev-rate">↓ ' + MH.fmtSpeed(it.down) + '</span></span>';
+    });
+    bar.innerHTML = html;
   }
 
   function loadConns(force) {
@@ -143,6 +183,7 @@
     });
     MH.api('api/connections').then(function (res) {
       lastConnsList = (res && res.connections) || [];
+      lastRates = (res && res.rates) || { per_conn: {}, per_dev: {} };
       renderConnsRows();
     }).catch(function () {});
   }

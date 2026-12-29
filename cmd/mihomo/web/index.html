@@ -110,11 +110,14 @@
               <option value="all">全部设备</option>
             </select>
             <select id="connSortBy" data-mini="1" style="width:118px">
-              <option value="down">按流量排序</option>
+              <option value="rate">按实时速率</option>
+              <option value="down">按累计流量</option>
               <option value="time">按时间排序</option>
             </select>
             <input id="connSearch" class="grow" placeholder="搜索设备、IP、域名或规则">
           </div>
+
+          <div class="top-devices-bar mb12" id="topDevicesBar" style="display:none"></div>
 
           <div class="table-scroll">
             <table class="table">
@@ -123,7 +126,7 @@
                   <th>来源设备</th>
                   <th>目标域名 / IP</th>
                   <th>命中规则 / 实际走向</th>
-                  <th class="col-nowrap">流量（↓ / ↑）</th>
+                  <th class="col-nowrap">实时速率（↓ / ↑）</th>
                   <th class="col-nowrap">快捷操作</th>
                 </tr>
               </thead>
@@ -436,6 +439,22 @@
             <input type="checkbox" class="toggle core-auto-save" id="swQuic">
           </div>
 
+          <div class="inset setting-row">
+            <div class="setting-row-text">
+              <div style="font-weight:600;margin-bottom:3px">TCP 并发连接拨号（TCP Concurrent）</div>
+              <p class="muted sm m0">目标有多个 IP 时并发握手、最快者胜出，显著减少多 A 记录或部分 IP 丢包时的首字节等待时间。</p>
+            </div>
+            <input type="checkbox" class="toggle core-auto-save" id="swTcpConcurrent">
+          </div>
+
+          <div class="inset setting-row">
+            <div class="setting-row-text">
+              <div style="font-weight:600;margin-bottom:3px">统一延迟测试口径（Unified Delay）</div>
+              <p class="muted sm m0">消除不同协议（如 WS 与 Reality/Hy2）测速计算差异，让 url-test 延迟对比更公平准确。</p>
+            </div>
+            <input type="checkbox" class="toggle core-auto-save" id="swUnifiedDelay">
+          </div>
+
           <div class="inset" style="padding:13px 16px">
             <div style="font-weight:600;margin-bottom:6px">默认延迟测速地址（Delay Test URL）</div>
             <div class="inline-input-row">
@@ -684,8 +703,11 @@
         <label class="fld">测速地址（自动类分组）
           <input id="groupModalUrl" class="mono" placeholder="https://www.gstatic.com/generate_204">
         </label>
-        <label class="fld">测速间隔（秒）
-          <input id="groupModalInterval" type="number" min="30" max="86400" value="180">
+        <label class="fld">间隔(秒) / 容差(ms)
+          <div class="row" style="gap:6px">
+            <input id="groupModalInterval" type="number" min="30" max="86400" value="180" title="测速间隔（秒）">
+            <input id="groupModalTolerance" type="number" min="0" max="5000" value="80" title="切换容差 ms（默认 80，防止频繁跳节点）">
+          </div>
         </label>
       </div>
       <p class="hint">显式成员线路可点击分组卡片上的「挑成员」直接勾选，或在「代理节点」页批量加入。</p>
