@@ -50,10 +50,7 @@
   }
 
   function getDelayFor(name) {
-    if (state.delayCache[name] !== undefined) return state.delayCache[name];
-    var m = state.proxiesMap[name] || {};
-    if (m.history && m.history.length) return m.history[m.history.length - 1].delay;
-    return undefined;
+    return MH.getDelayFor(name);
   }
 
   function updatePoolHeaderCounts() {
@@ -143,23 +140,8 @@
       return true;
     });
 
-    if (sortBy === 'delay' || sortBy === 'fav') {
-      list.sort(function (a, b) {
-        if (sortBy === 'fav') {
-          var fa = state.favoritesMap[a.name] ? 1 : 0;
-          var fb = state.favoritesMap[b.name] ? 1 : 0;
-          if (fa !== fb) return fb - fa;
-        }
-        var da = getDelayFor(a.name);
-        var db = getDelayFor(b.name);
-        var va = (da && da > 0) ? da : 999999;
-        var vb = (db && db > 0) ? db : 999999;
-        if (va !== vb) return va - vb;
-        return a.name.localeCompare(b.name);
-      });
-    } else {
-      list.sort(function (a, b) { return a.name.localeCompare(b.name); });
-    }
+    // Unified 3-mode sorting: default (original pool order) / delay (low->high) / name (natural order).
+    list = MH.sortItemsByMode(list, sortBy, function (it) { return it.name; }, function (it) { return getDelayFor(it.name); });
     return list;
 
   function saveFavoritesNow() {
@@ -421,8 +403,10 @@
     var tbody = $('manualNodesBody');
     if (!tbody) return;
     var html = '', count = 0;
-    state.poolItems.forEach(function (it) {
-      if (it.source_type !== 'manual') return;
+    var sortMode = ($('manualListSortBy') && $('manualListSortBy').value) || 'default';
+    var manualList = state.poolItems.filter(function (it) { return it.source_type === 'manual'; });
+    manualList = MH.sortItemsByMode(manualList, sortMode, function (it) { return it.name; }, function (it) { return getDelayFor(it.name); });
+    manualList.forEach(function (it) {
       count++;
       var tags = '';
       (it.groups || []).forEach(function (g) { tags += '<span class="pool-tag">' + esc(g) + '</span>'; });
@@ -540,6 +524,7 @@
       MH.openHostModal('manualListModal', '手动节点管理（全协议）', true);
       var b = $('btnAddManualFromList');
       if (b) b.onclick = function () { openManualModal(null); };
+      if ($('manualListSortBy')) $('manualListSortBy').onchange = renderManualTable;
       loadPool();
     };
 

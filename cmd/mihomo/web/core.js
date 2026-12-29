@@ -136,6 +136,69 @@
     return '<span class="badge ' + cls + '">' + ms + 'ms</span>';
   }
 
+  // Unified node delay lookup (ms) and 3-mode sorting: 'default' | 'delay' | 'name'.
+  function getDelayFor(name) {
+    if (!name) return undefined;
+    if (state.delayCache[name] !== undefined && state.delayCache[name] !== null && state.delayCache[name] !== '') {
+      var dc = Number(state.delayCache[name]);
+      if (isFinite(dc)) return dc > 0 ? dc : 0;
+    }
+    var m = state.proxiesMap[name] || {};
+    if (m.history && m.history.length) {
+      var h = m.history[m.history.length - 1];
+      if (h && h.delay !== undefined && h.delay !== null) {
+        var hv = Number(h.delay);
+        if (isFinite(hv)) return hv > 0 ? hv : 0;
+      }
+    }
+    return undefined;
+  }
+
+  function naturalCmpName(a, b) {
+    var sa = String(a || ''), sb = String(b || '');
+    try {
+      return sa.localeCompare(sb, 'zh-CN', { numeric: true, sensitivity: 'base' });
+    } catch (_) {
+      return sa < sb ? -1 : (sa > sb ? 1 : 0);
+    }
+  }
+
+  // sortItemsByMode(list, mode, getName, getDelay):
+  // - 'default': keep original array order untouched (returns shallow copy)
+  // - 'delay': lowest delay first; untested/timeout always at bottom (keeps relative order)
+  // - 'name': natural name order (e.g. 台湾-2 before 台湾-10)
+  function sortItemsByMode(list, mode, getName, getDelay) {
+    var arr = (list || []).slice();
+    getName = getName || function (x) { return (x && x.name) || ''; };
+    if (mode !== 'delay' && mode !== 'name') return arr;
+    getDelay = getDelay || function (x) { return getDelayFor(getName(x)); };
+    var tagged = arr.map(function (it, idx) {
+      return { it: it, idx: idx, name: getName(it), delay: getDelay(it) };
+    });
+    tagged.sort(function (a, b) {
+      if (mode === 'name') {
+        var c = naturalCmpName(a.name, b.name);
+        return c !== 0 ? c : (a.idx - b.idx);
+      }
+      var da = (a.delay !== undefined && a.delay !== null && a.delay !== '') ? Number(a.delay) : NaN;
+      var db = (b.delay !== undefined && b.delay !== null && b.delay !== '') ? Number(b.delay) : NaN;
+      var va = (isFinite(da) && da > 0) ? da : 1000000000;
+      var vb = (isFinite(db) && db > 0) ? db : 1000000000;
+      if (va !== vb) return va - vb;
+      return a.idx - b.idx;
+    });
+    return tagged.map(function (t) { return t.it; });
+  }
+
+  function sortModeSelectHtml(id, cur, styleStr) {
+    cur = (cur === 'delay' || cur === 'name') ? cur : 'default';
+    return '<select id="' + esc(id) + '" data-mini="1" class="node-sort-select" style="' + (styleStr || 'width:126px') + '" title="排序方式：默认 / 延迟（从低到高） / 名称">' +
+      '<option value="default"' + (cur === 'default' ? ' selected' : '') + '>排序：默认</option>' +
+      '<option value="delay"' + (cur === 'delay' ? ' selected' : '') + '>排序：延迟</option>' +
+      '<option value="name"' + (cur === 'name' ? ' selected' : '') + '>排序：名称</option>' +
+      '</select>';
+  }
+
   function targetOptionsHtml(allowReject) {
     var opts = '<option value="DIRECT">直连 (DIRECT)</option>';
     state.groupNames.forEach(function (g) {
@@ -253,6 +316,10 @@
     groupTypeLabel: groupTypeLabel,
     isConcreteNode: isConcreteNode,
     delayTagHtml: delayTagHtml,
+    getDelayFor: getDelayFor,
+    naturalCmpName: naturalCmpName,
+    sortItemsByMode: sortItemsByMode,
+    sortModeSelectHtml: sortModeSelectHtml,
     targetOptionsHtml: targetOptionsHtml,
     fillTargets: fillTargets,
     ensureGroupNames: ensureGroupNames,

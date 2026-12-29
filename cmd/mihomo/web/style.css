@@ -726,3 +726,11 @@ select.zp-native-hidden { display: none !important; }
 .sub-update-left{display:flex;flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap}
 .sub-update-left select{width:auto!important;max-width:100%;margin:0}
 .pick-only-checked{display:inline-flex!important;flex-direction:row!important;align-items:center;gap:6px;font-size:12.5px;color:var(--text);white-space:nowrap;cursor:pointer;margin:0;padding:4px 8px;border-radius:8px;background:var(--field)}
+
+.gp-pick-card{position:relative}
+.gp-pick-body{display:flex;flex-direction:column;min-width:0;flex:1;overflow:hidden}
+.gp-pick-body b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gp-pick-body small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gp-pick-card .pick-delay{flex-shrink:0;margin-left:auto;font-size:11.5px}
+.gp-pick-card .pick-delay .badge{font-size:11px;padding:1px 7px}
+.gp-pick-card.is-checked{background:var(--primary-soft,rgba(37,99,235,.08));outline:1px solid var(--primary,#2563eb)}

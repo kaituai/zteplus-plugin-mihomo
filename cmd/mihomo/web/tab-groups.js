@@ -10,6 +10,8 @@
   var bwPollTimer = null;
   var exitPollTimer = null;
   var pickChecked = {};
+  var groupSortModeGlobal = 'default';
+  var groupSortModes = {};
 
   function runAllDelaysSilent() {
     // Run groups SEQUENTIALLY (never Promise.all across multiple 100+ node groups!) to cap concurrent probes.
@@ -80,7 +82,11 @@
 
     ordered.forEach(function (g) {
       var p = state.proxiesMap[g.name] || {};
-      var all = (p.all && p.all.length) ? p.all : (g.proxies || []);
+      var rawAll = (p.all && p.all.length) ? p.all : (g.proxies || []);
+      var curSort = groupSortModes[g.name] || groupSortModeGlobal || 'default';
+      var all = MH.sortItemsByMode(rawAll, curSort, function (n) { return n; }, function (n) {
+        return MH.getDelayFor(n);
+      });
       var now = p.now || (g.proxies && g.proxies[0]) || '';
       var isBuiltin = (g.name === 'PROXY' || g.name === 'AUTO-DELAY');
       var isSelect = (g.type === 'select');
@@ -101,6 +107,11 @@
       html += '</div>';
 
       html += '<div class="head-actions">';
+      html += '<select data-mini="1" class="g-sort-sel" data-group="' + esc(g.name) + '" title="本分组节点排序方式" style="width:122px">' +
+        '<option value="default"' + (curSort === 'default' ? ' selected' : '') + '>排序：默认</option>' +
+        '<option value="delay"' + (curSort === 'delay' ? ' selected' : '') + '>排序：延迟</option>' +
+        '<option value="name"' + (curSort === 'name' ? ' selected' : '') + '>排序：名称</option>' +
+        '</select>';
       html += '<button type="button" class="btn mini-btn test-g-btn" data-group="' + esc(g.name) + '">测延迟</button>';
       html += '<button type="button" class="btn mini-btn bw-g-btn" data-group="' + esc(g.name) + '" title="独立测速通道实测本组节点下载带宽，不影响当前选中出口">测带宽</button>';
       html += '<button type="button" class="btn mini-btn exit-g-btn" data-group="' + esc(g.name) + '" title="探测本组节点真实落地出口 IP 与国家/运营商归属">查落地</button>';
@@ -148,13 +159,23 @@
         selectInGroup(btn.getAttribute('data-g'), btn.getAttribute('data-n'));
       };
     });
+    Array.prototype.forEach.call(gl.querySelectorAll('.g-sort-sel'), function (sel) {
+      sel.onchange = function () {
+        var gn = sel.getAttribute('data-group');
+        var mode = sel.value || 'default';
+        groupSortModes[gn] = mode;
+        // Keep top global selector in sync if user picked a specific mode uniformly, or leave per-group.
+        renderGroups();
+      };
+    });
     Array.prototype.forEach.call(gl.querySelectorAll('.test-g-btn'), function (btn) {
       btn.onclick = function () {
         var gn = btn.getAttribute('data-group');
         btn.disabled = true; btn.textContent = '测速中…';
         MH.api('api/group/delay', { group: gn }).then(function (r) {
           Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
-          MH.toast(gn + ' 延迟测速完成', 'ok');
+          groupSortModes[gn] = 'delay';
+          MH.toast(gn + ' 延迟测速完成，已按延迟从低到高排列', 'ok');
           loadGroups(false);
         }).catch(function (e) { MH.toast('测速失败：' + e.message, 'err'); loadGroups(false); });
       };
@@ -389,38 +410,70 @@
   }
 
   // ---- Group Member Picker Modal (supports concrete nodes + nested sub-groups) ----
+  function pickDelayOf(name) {
+    var d = MH.getDelayFor(name);
+    if (d === undefined) {
+      var p = state.proxiesMap[name] || {};
+      if (p.history && p.history.length) d = p.history[p.history.length - 1].delay;
+    }
+    return d;
+  }
+
   function renderGroupPickList() {
     var listEl = $('groupPickList');
     if (!listEl) return;
     var gname = $('groupPickName').value;
     var q = ($('groupPickSearch').value || '').trim().toLowerCase();
     var onlyChecked = !!( $('groupPickOnlyChecked') && $('groupPickOnlyChecked').checked );
+    var sortMode = ($('groupPickSortBy') && $('groupPickSortBy').value) || 'default';
     var html = '';
 
-    // Allow selecting other proxy groups as nested members too (e.g. PROXY -> AUTO-DELAY).
-    state.groupsInfo.forEach(function (g) {
+    // Collect group candidates first (sorted by mode; groups have no concrete delay -> appear after measured nodes in delay sort).
+    var groupItems = [];
+    state.groupsInfo.forEach(function (g, idx) {
       if (g.name === gname) return;
       var ck = !!pickChecked[g.name];
       if (onlyChecked && !ck) return;
       if (q && g.name.toLowerCase().indexOf(q) < 0 && '策略组'.indexOf(q) < 0) return;
-      html += '<label class="pick-item"><input type="checkbox" class="gp-item-chk" data-n="' + esc(g.name) + '" ' + (ck ? 'checked' : '') + '>' +
-        '<span title="' + esc(g.name) + '"><b>' + esc(g.name) + '</b> <small class="muted">[策略组 · ' + esc(MH.groupTypeLabel(g.type)) + ']</small></span></label>';
+      groupItems.push({ name: g.name, type: g.type, isGroup: true, idx: idx });
     });
 
-    state.poolItems.forEach(function (it) {
+    var nodeItems = [];
+    state.poolItems.forEach(function (it, idx) {
       var ck = !!pickChecked[it.name];
       if (onlyChecked && !ck) return;
       var hay = (it.name + ' ' + it.type + ' ' + it.server + ' ' + (it.tag || '') + ' ' + (it.source_name || '')).toLowerCase();
       if (q && hay.indexOf(q) < 0) return;
-      html += '<label class="pick-item"><input type="checkbox" class="gp-item-chk" data-n="' + esc(it.name) + '" ' + (ck ? 'checked' : '') + '>' +
-        '<span title="' + esc(it.name) + '"><b>' + esc(it.name) + '</b> <small class="muted">[' + esc(it.type) + ' · ' + esc(it.tag || it.source_name) + ']</small></span></label>';
+      nodeItems.push({ name: it.name, type: it.type, tag: it.tag || it.source_name, isGroup: false, idx: idx });
     });
+
+    var sortedGroups = MH.sortItemsByMode(groupItems, sortMode, function (x) { return x.name; });
+    var sortedNodes = MH.sortItemsByMode(nodeItems, sortMode, function (x) { return x.name; }, pickDelayOf);
+    // In delay sort, place concrete nodes first (sorted lowest delay -> highest), then strategy groups; in default/name keep groups on top.
+    var combined = (sortMode === 'delay') ? sortedNodes.concat(sortedGroups) : sortedGroups.concat(sortedNodes);
+
+    html = combined.map(function (it) {
+      var ck = !!pickChecked[it.name];
+      var delayHtml = '';
+      if (it.isGroup) {
+        delayHtml = '<span class="pick-delay muted">策略组</span>';
+      } else {
+        var d = pickDelayOf(it.name);
+        delayHtml = '<span class="pick-delay">' + MH.delayTagHtml(it.name, d) + '</span>';
+      }
+      return '<label class="pick-item gp-pick-card' + (ck ? ' is-checked' : '') + '">' +
+        '<input type="checkbox" class="gp-item-chk" data-n="' + esc(it.name) + '" ' + (ck ? 'checked' : '') + '>' +
+        '<span class="gp-pick-body" title="' + esc(it.name) + '"><b>' + esc(it.name) + '</b>' +
+          '<small class="muted">' + (it.isGroup ? ('[策略组 · ' + esc(MH.groupTypeLabel(it.type)) + ']') : ('[' + esc(it.type) + ' · ' + esc(it.tag) + ']')) + '</small>' +
+        '</span>' + delayHtml + '</label>';
+    }).join('');
 
     listEl.innerHTML = html || '<div class="empty" style="grid-column:1/-1">暂无可挑选的节点或策略组，请先在「代理节点」添加订阅或手动节点</div>';
     updateGroupPickCount();
     Array.prototype.forEach.call(listEl.querySelectorAll('.gp-item-chk'), function (cb) {
       cb.onchange = function () {
         pickChecked[cb.getAttribute('data-n')] = cb.checked;
+        if (cb.parentElement) cb.parentElement.classList.toggle('is-checked', cb.checked);
         updateGroupPickCount();
       };
     });
@@ -444,6 +497,7 @@
       $('groupPickName').value = gname;
       $('groupPickSearch').value = '';
       if ($('groupPickOnlyChecked')) $('groupPickOnlyChecked').checked = false;
+      if ($('groupPickSortBy')) $('groupPickSortBy').value = groupSortModes[gname] || groupSortModeGlobal || 'default';
       pickChecked = {};
       // Collect currently effective members from live kernel group (includes filtered `use` members actually in group)
       var liveG = state.proxiesMap[gname] || {};
@@ -478,6 +532,41 @@
 
   function initGroupsTab() {
     $('btnNewGroupTop').onclick = function () { openGroupModal(''); };
+    if ($('groupNodesSortBy')) {
+      $('groupNodesSortBy').onchange = function () {
+        groupSortModeGlobal = $('groupNodesSortBy').value || 'default';
+        groupSortModes = {};
+        renderGroups();
+      };
+    }
+    if ($('btnGroupPageSortDelay')) {
+      $('btnGroupPageSortDelay').onclick = function () {
+        var btn = $('btnGroupPageSortDelay');
+        btn.disabled = true; btn.textContent = '测延迟中…';
+        groupSortModeGlobal = 'delay';
+        groupSortModes = {};
+        var targets = state.groupsInfo.filter(function (g) {
+          return g.name !== 'BENCH-SPEED';
+        }).map(function (g) { return g.name; });
+        targets.sort(function (a, b) { if (a === 'PROXY') return -1; if (b === 'PROXY') return 1; return 0; });
+        // Sequential groups (bounded by backend 6-slot pool) to protect memory; update display as each completes.
+        var chain = Promise.resolve();
+        targets.forEach(function (gn) {
+          chain = chain.then(function () {
+            if (btn.textContent.indexOf('测延迟') < 0) btn.textContent = '测延迟中…';
+            return MH.api('api/group/delay', { group: gn }).then(function (r) {
+              Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
+              renderGroups();
+            }).catch(function () {});
+          });
+        });
+        chain.then(function () {
+          MH.toast('各分组延迟测试完成，已按延迟从低到高排序', 'ok');
+        }).finally(function () {
+          btn.disabled = false; btn.textContent = '测延迟并按延迟排序';
+        });
+      };
+    }
     $('groupModalType').onchange = toggleGroupAutoFields;
 
     // Diagnose bar
@@ -550,6 +639,27 @@
     };
 
     $('groupPickSearch').oninput = renderGroupPickList;
+    if ($('groupPickSortBy')) $('groupPickSortBy').onchange = renderGroupPickList;
+    if ($('btnGroupPickDelayTest')) {
+      $('btnGroupPickDelayTest').onclick = function () {
+        var names = [];
+        Array.prototype.forEach.call($('groupPickList').querySelectorAll('.gp-item-chk'), function (cb) {
+          names.push(cb.getAttribute('data-n'));
+        });
+        if (!names.length) { MH.toast('当前筛选结果为空', 'warn'); return; }
+        var btn = $('btnGroupPickDelayTest');
+        btn.disabled = true; btn.textContent = '测速中…';
+        MH.api('api/pool/delay', { names: names }).then(function (r) {
+          Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
+          names.forEach(function (n) { if (state.delayCache[n] === undefined) state.delayCache[n] = 0; });
+          if ($('groupPickSortBy')) $('groupPickSortBy').value = 'delay';
+          renderGroupPickList();
+          MH.toast('延迟测速完成，已按延迟从低到高排序', 'ok');
+        }).catch(function (e) { MH.toast('测速失败：' + e.message, 'err'); }).finally(function () {
+          btn.disabled = false; btn.textContent = '测延迟排序';
+        });
+      };
+    }
     $('btnGroupPickAll').onclick = function () {
       var listEl = $('groupPickList');
       if (!listEl) return;

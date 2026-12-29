@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=80">
+  <link rel="stylesheet" href="style.css?v=83">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=80" defer></script>
-  <script src="modal.js?v=80" defer></script>
-  <script src="tab-conns.js?v=80" defer></script>
-  <script src="tab-groups.js?v=80" defer></script>
-  <script src="tab-nodes.js?v=80" defer></script>
-  <script src="tab-rules.js?v=80" defer></script>
-  <script src="tab-alert.js?v=80" defer></script>
-  <script src="tab-settings.js?v=80" defer></script>
-  <script src="tab-backup.js?v=80" defer></script>
-  <script src="tab-tools.js?v=80" defer></script>
-  <script src="app.js?v=80" defer></script>
+  <script src="core.js?v=83" defer></script>
+  <script src="modal.js?v=83" defer></script>
+  <script src="tab-conns.js?v=83" defer></script>
+  <script src="tab-groups.js?v=83" defer></script>
+  <script src="tab-nodes.js?v=83" defer></script>
+  <script src="tab-rules.js?v=83" defer></script>
+  <script src="tab-alert.js?v=83" defer></script>
+  <script src="tab-settings.js?v=83" defer></script>
+  <script src="tab-backup.js?v=83" defer></script>
+  <script src="tab-tools.js?v=83" defer></script>
+  <script src="app.js?v=83" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -172,7 +172,22 @@
         <div id="diagBox" class="hint mt10" style="display:none"></div>
       </div>
 
-      <div id="groupList" class="stack">
+      <div class="card group-sort-bar mb12">
+          <div class="row wrap" style="gap:8px;align-items:center">
+            <span class="sm" style="font-weight:600">分组节点排序</span>
+            <select id="groupNodesSortBy" data-mini="1" style="width:132px" title="统一设置下方所有分组卡片内节点成员的排列方式">
+              <option value="default">排序：默认</option>
+              <option value="delay">排序：延迟</option>
+              <option value="name">排序：名称</option>
+            </select>
+            <span class="mini-muted">各分组卡片右上角也可单独设置排序</span>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn mini-btn" id="btnGroupPageSortDelay" title="对当前展示的分组逐个限并发测延迟，完成后按延迟从低到高排序显示">测延迟并按延迟排序</button>
+          </div>
+        </div>
+
+        <div id="groupList" class="stack">
         <div class="card"><div class="empty">正在加载代理分组与节点…</div></div>
       </div>
 
@@ -222,10 +237,10 @@
           <select id="poolProtoFilter" data-mini="1" style="width:162px">
             <option value="all">全部协议</option>
           </select>
-          <select id="poolSortBy" data-mini="1" style="width:132px">
-            <option value="name">按名称</option>
-            <option value="delay">按延迟 (低到高)</option>
-            <option value="fav">收藏优先</option>
+          <select id="poolSortBy" data-mini="1" style="width:126px" title="排序方式：默认 / 延迟（从低到高） / 名称">
+            <option value="default">排序：默认</option>
+            <option value="delay">排序：延迟</option>
+            <option value="name">排序：名称</option>
           </select>
           <input id="poolSearch" class="grow pool-search-input" placeholder="搜索节点名、标签或地址">
         </div>
@@ -788,7 +803,14 @@
     <div>
       <div class="row wrap between mb12" style="gap:10px">
         <span class="mini-muted">支持 mihomo 全部出站协议分享链接：VLESS、VMess、Shadowsocks (SS)、SSR、Trojan、Hysteria / Hy2、TUIC、AnyTLS、Mieru、Snell、WireGuard (含 WG/AWG)、SSH、ShadowQUIC、TrustTunnel、SOCKS5、HTTP/HTTPS。编辑改名无损保留全部传输参数。</span>
-        <button type="button" class="btn primary" id="btnAddManualFromList">+ 添加手动节点</button>
+        <div class="row wrap" style="gap:8px;align-items:center;flex-shrink:0">
+          <select id="manualListSortBy" data-mini="1" style="width:132px" title="手动节点列表排序方式">
+            <option value="default">排序：默认</option>
+            <option value="delay">排序：延迟</option>
+            <option value="name">排序：名称</option>
+          </select>
+          <button type="button" class="btn primary" id="btnAddManualFromList">+ 添加手动节点</button>
+        </div>
       </div>
       <div class="m-table-wrap">
         <table class="m-table">
@@ -899,6 +921,12 @@
         <input id="groupPickSearch" class="grow" placeholder="搜索节点名、协议、服务器或订阅标签">
         <button type="button" class="btn" id="btnGroupPickAll">全选筛选结果</button>
         <button type="button" class="btn ghost" id="btnGroupPickNone">清空勾选</button>
+        <select id="groupPickSortBy" data-mini="1" style="width:130px" title="挑成员列表排序：默认 / 延迟 / 名称">
+          <option value="default">排序：默认</option>
+          <option value="delay">排序：延迟</option>
+          <option value="name">排序：名称</option>
+        </select>
+        <button type="button" class="btn mini-btn" id="btnGroupPickDelayTest" title="对当前筛选出的节点限并发测延迟，并自动按延迟从低到高排序">测延迟排序</button>
         <label class="pick-only-checked" title="勾选后列表只显示已选中的节点，方便核对"><input type="checkbox" id="groupPickOnlyChecked"> 仅看已勾选</label>
       </div>
       <p class="hint mb12" id="groupPickHint">勾选保存后，本分组将<b>只包含你勾选的节点与策略组</b>（自动解除未勾选的订阅批量关联）。如需重新引入整个订阅，可在「编辑」中重新勾选订阅源。</p>
@@ -1112,6 +1140,7 @@
         <button type="button" data-phf="dead" aria-pressed="false">仅看超时</button>
         <button type="button" data-phf="all" aria-pressed="false">全部线路</button>
       </div>
+        <div class="row" style="margin-bottom:10px;align-items:center;gap:6px"><select id="phSortBy" data-mini="1" style="width:126px"><option value="default">排序：默认</option><option value="delay">排序：延迟</option><option value="name">排序：名称</option></select></div>
 
       <div class="m-table-wrap" style="max-height:360px;overflow-y:auto">
         <table class="m-table">

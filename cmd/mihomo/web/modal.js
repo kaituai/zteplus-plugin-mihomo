@@ -11,15 +11,15 @@
 
   function ensureHostDialogStyles() {
     var hd = getHostDoc();
-    var existing = hd.getElementById('mihomo-dialog-css-v6');
+    var existing = hd.getElementById('mihomo-dialog-css-v7');
     if (existing) return;
-    ['mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4', 'mihomo-dialog-css-v5'].forEach(function (id) {
+    ['mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4', 'mihomo-dialog-css-v5', 'mihomo-dialog-css-v6'].forEach(function (id) {
       var old = hd.getElementById(id);
       if (old && old.parentNode) old.parentNode.removeChild(old);
     });
 
     var st = hd.createElement('style');
-    st.id = 'mihomo-dialog-css-v6';
+    st.id = 'mihomo-dialog-css-v7';
     st.textContent = [
       'dialog.mihomo-dlg{width:min(680px,calc(100vw - 32px))!important;max-width:none!important}',
       'dialog.mihomo-dlg.mihomo-wide{width:min(960px,calc(100vw - 32px))!important}',
@@ -74,7 +74,7 @@
       'dialog.mihomo-dlg .actions .btn{min-height:36px;padding:7px 16px;font-size:13px;flex:0 0 auto}',
       'dialog.mihomo-dlg .pick-list{max-height:420px;overflow-y:auto;border:1px solid var(--border);border-radius:11px;padding:8px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%;box-sizing:border-box}',
       'dialog.mihomo-dlg .pick-item{display:flex!important;flex-direction:row!important;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:var(--field);font-size:12.5px;cursor:pointer;min-width:0;margin:0}',
-      'dialog.mihomo-dlg .pick-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
+      'dialog.mihomo-dlg .pick-item span{min-width:0}',
       'dialog.mihomo-dlg .m-table-wrap{width:100%;overflow-x:auto;border:1px solid var(--border);border-radius:12px;box-sizing:border-box}',
       'dialog.mihomo-dlg .m-table{width:100%;border-collapse:collapse;font-size:13px;background:var(--panel)}',
       'dialog.mihomo-dlg .m-table th{text-align:left;padding:10px 12px;font-size:12px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border);background:var(--inset);white-space:nowrap}',
@@ -148,6 +148,13 @@
       'dialog.mihomo-dlg .sub-update-left select{width:auto!important;max-width:100%;margin:0}',
       'dialog.mihomo-dlg .pick-only-checked{display:inline-flex!important;flex-direction:row!important;align-items:center;gap:6px;font-size:12.5px;color:var(--text);white-space:nowrap;cursor:pointer;margin:0;padding:4px 8px;border-radius:8px;background:var(--field)}',
       'dialog.mihomo-dlg .pick-only-checked input[type=checkbox]{width:15px;height:15px;margin:0;flex-shrink:0}',
+      'dialog.mihomo-dlg .gp-pick-card{gap:8px;align-items:center}',
+      'dialog.mihomo-dlg .gp-pick-body{display:flex;flex-direction:column;min-width:0;flex:1;overflow:hidden;gap:2px}',
+      'dialog.mihomo-dlg .gp-pick-body b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;line-height:1.35}',
+      'dialog.mihomo-dlg .gp-pick-body small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:1.3}',
+      'dialog.mihomo-dlg .gp-pick-card .pick-delay{flex-shrink:0;margin-left:auto}',
+      'dialog.mihomo-dlg .gp-pick-card .pick-delay .badge{font-size:11px;padding:1px 7px;white-space:nowrap}',
+      'dialog.mihomo-dlg .gp-pick-card.is-checked{background:var(--primary-soft);outline:1px solid var(--primary)}',
       '@media(max-width:720px){dialog.mihomo-dlg,dialog.mihomo-dlg.mihomo-wide,dialog.mihomo-dlg.mihomo-confirm{width:100%!important}dialog.mihomo-dlg .grid-2-form,dialog.mihomo-dlg .sub-grid-2{grid-template-columns:1fr}dialog.mihomo-dlg .flex-2-form{flex-direction:column}dialog.mihomo-dlg .pick-list{grid-template-columns:1fr}}'
     ].join('\n');
     hd.head.appendChild(st);

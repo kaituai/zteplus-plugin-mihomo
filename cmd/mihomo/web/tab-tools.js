@@ -177,21 +177,25 @@
       $('chainModalOldName').value = cs ? cs.name : '';
       $('chainModalName').value = cs ? cs.name : '';
 
+      // Order chain candidate nodes naturally by name (shows delay suffix when available); group list first.
+      var sortedPool = MH.sortItemsByMode(chainCache.pool_nodes || [], 'name', function (n) { return n; });
       var frontHtml = '<optgroup label="前置中转 · 策略分组">';
       chainCache.groups.forEach(function (g) {
         frontHtml += '<option value="' + esc(g) + '">[策略组] ' + esc(g) + '</option>';
       });
       frontHtml += '</optgroup><optgroup label="前置中转 · 具体节点">';
-      chainCache.pool_nodes.forEach(function (n) {
-        frontHtml += '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+      sortedPool.forEach(function (n) {
+        var d = MH.getDelayFor(n);
+        frontHtml += '<option value="' + esc(n) + '">' + esc(n) + ((d && d > 0) ? (' · ' + d + 'ms') : '') + '</option>';
       });
       frontHtml += '</optgroup>';
       $('chainModalFront').innerHTML = frontHtml;
       $('chainModalFront').value = cs ? cs.front : (chainCache.groups.indexOf('AUTO-DELAY') >= 0 ? 'AUTO-DELAY' : (chainCache.groups[0] || 'PROXY'));
 
       var landHtml = '';
-      chainCache.pool_nodes.forEach(function (n) {
-        landHtml += '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+      sortedPool.forEach(function (n) {
+        var d = MH.getDelayFor(n);
+        landHtml += '<option value="' + esc(n) + '">' + esc(n) + ((d && d > 0) ? (' · ' + d + 'ms') : '') + '</option>';
       });
       $('chainModalLanding').innerHTML = landHtml;
       $('chainModalLanding').value = cs ? cs.landing : (chainCache.pool_nodes[0] || '');
@@ -265,6 +269,10 @@
       return !!di.dup[it.name] || (it.tested && it.delay <= 0);
     });
     if (healthFilter === 'flagged' && !shown.length) shown = all.slice(0, 40);
+    var hSort = ($('phSortBy') && $('phSortBy').value) || 'default';
+    shown = MH.sortItemsByMode(shown, hSort, function (it) { return it.name; }, function (it) {
+      return (it.tested && it.delay > 0) ? it.delay : MH.getDelayFor(it.name);
+    });
 
     var html = shown.map(function (it) {
       var isDup = !!di.dup[it.name];
@@ -423,6 +431,7 @@
 
     // Pool health modal buttons
     if ($('btnPoolHealth')) $('btnPoolHealth').onclick = openPoolHealthModal;
+    if ($('phSortBy')) $('phSortBy').onchange = function () { renderHealthModal(); };
     if ($('btnRunPoolHealth')) $('btnRunPoolHealth').onclick = function () { startHealthRun(true); };
     if ($('phCleanDups')) $('phCleanDups').onclick = function () {
       var di = dupInfo(healthData.entries || []);

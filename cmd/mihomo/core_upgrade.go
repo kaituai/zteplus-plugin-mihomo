@@ -102,16 +102,23 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 			a.selectSubUpdateOutbound(pctx, att.target)
 			pcancel()
 		}
+		clTimeout := 22 * time.Second
+		tlsTimeout := 10 * time.Second
+		if att.proxyURL == nil {
+			// Direct attempt: fail fast (8s) so auto mode switches promptly to proxy channel if blocked/reset.
+			clTimeout = 8 * time.Second
+			tlsTimeout = 6 * time.Second
+		}
 		tr := &http.Transport{
 			Proxy:               nil,
 			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: 10 * time.Second,
+			TLSHandshakeTimeout: tlsTimeout,
 			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		}
 		if att.proxyURL != nil {
 			tr.Proxy = http.ProxyURL(att.proxyURL)
 		}
-		cl := &http.Client{Transport: tr, Timeout: 22 * time.Second}
+		cl := &http.Client{Transport: tr, Timeout: clTimeout}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
 		req.Header.Set("User-Agent", "clash.meta/1.19")
 		resp, err := cl.Do(req)
