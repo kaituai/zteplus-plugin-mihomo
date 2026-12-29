@@ -171,17 +171,17 @@ html[data-embedded="1"] .stack { padding-bottom: 4px; }
 .clip-host { max-width: 240px; }
 .clip-rule { max-width: 165px; }
 .clip-chain { max-width: 170px; display: inline-block; vertical-align: middle; }
-.conn-rule-route { min-width: 180px; max-width: 290px; }
+.conn-rule-route { min-width: 220px; }
 .conn-rule-line {
-  font-size: 11px; color: var(--muted); line-height: 1.35;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11.5px; color: var(--text); line-height: 1.4;
+  white-space: normal; word-break: break-word; overflow-wrap: anywhere;
 }
 .conn-route-line {
-  display: flex; align-items: center; gap: 5px; margin-top: 3px;
-  font-size: 11.5px; min-width: 0; overflow: hidden;
+  display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 6px; margin-top: 3px;
+  font-size: 11.5px; line-height: 1.4;
 }
-.conn-route-line .badge { font-size: 10.5px !important; padding: 1px 6px !important; min-height: 18px; }
-.conn-route-line small { font-size: 11px !important; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn-route-line .badge { font-size: 11px !important; padding: 1px 6px !important; min-height: 18px; flex-shrink: 0; }
+.conn-chain-full { font-size: 11.5px !important; color: var(--muted); white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
 .clip-node { max-width: 210px; }
 .clip-val { max-width: 250px; }
 .row-actions {
