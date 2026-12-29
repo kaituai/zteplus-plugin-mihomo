@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,16 +15,16 @@ import (
 
 // bandwidthAutoJob tracks state of companion-driven throughput-aware auto-selection per group.
 type bandwidthAutoJob struct {
-	mu        sync.Mutex
-	Running   bool               `json:"running"`
-	Message   string             `json:"message"`
-	UpdatedAt string             `json:"updated_at"`
-	Scores    map[string]float64 `json:"scores,omitempty"`
+	mu         sync.Mutex
+	Running    bool               `json:"running"`
+	Message    string             `json:"message"`
+	UpdatedAt  string             `json:"updated_at"`
+	Scores     map[string]float64 `json:"scores,omitempty"`
 	lastSwitch map[string]time.Time
 }
 
-// measureGroupCandidates measures up to maxN concrete nodes belonging to a group (or all matching filter)
-// and returns per-node KB/s throughput plus live group now-selection.
+// measureGroupCandidates measures concrete leaf nodes reachable from a group (expanding nested groups)
+// via the isolated BENCH-SPEED channel, returning map[leafNode]KB/s and current direct group.now.
 func (a *App) measureGroupCandidates(ctx context.Context, groupName string, maxN int) (map[string]float64, string) {
 	out := map[string]float64{}
 	raw, err := a.client.ProxiesRaw(ctx)
@@ -46,56 +45,39 @@ func (a *App) measureGroupCandidates(ctx context.Context, groupName string, maxN
 	if !ok {
 		return out, ""
 	}
-	nowTarget := gp.Now
+	curNow := gp.Now
 	seen := map[string]bool{}
-	var list []string
+	var leaves []string
 
 	var collect func(name string, depth int)
 	collect = func(name string, depth int) {
-		if depth > 5 || seen[name] || len(list) >= maxN {
+		if depth > 5 || seen[name] || len(leaves) >= maxN {
 			return
 		}
 		p, ok := doc.Proxies[name]
-		if !ok {
+		if !ok || name == "DIRECT" || name == "REJECT" {
 			return
 		}
+		seen[name] = true
 		if isGroupOrSpecialType(p.Type) {
-			seen[name] = true
 			for _, c := range p.All {
 				collect(c, depth+1)
 			}
 			return
 		}
-		if name == "DIRECT" || name == "REJECT" {
-			return
-		}
-		seen[name] = true
-		list = append(list, name)
+		leaves = append(leaves, name)
 	}
 	for _, m := range gp.All {
 		collect(m, 0)
 	}
 
-	// Always measure current target first so comparison is fresh.
-	ordered := []string{}
-	if nowTarget != "" {
-		if p, ok := doc.Proxies[nowTarget]; ok && !isGroupOrSpecialType(p.Type) {
-			ordered = append(ordered, nowTarget)
-		}
-	}
-	for _, n := range list {
-		if n != nowTarget {
-			ordered = append(ordered, n)
-		}
-	}
-
 	a.benchSlotMu.Lock()
 	defer a.benchSlotMu.Unlock()
-	for _, n := range ordered {
+	for _, n := range leaves {
 		if ctx.Err() != nil {
 			break
 		}
-		pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		kbps, perr := a.client.ProbeSingleThroughput(pCtx, a.httpPort, n)
 		cancel()
 		if perr != nil || kbps <= 0 {
@@ -104,25 +86,15 @@ func (a *App) measureGroupCandidates(ctx context.Context, groupName string, maxN
 			out[n] = kbps
 		}
 	}
-	return out, nowTarget
+	return out, curNow
 }
 
-// runBandwidthAutoLoop periodically re-evaluates groups that have `bandwidth_auto: true` on a select group.
-// Strategy ("宁稳勿跳、慢才换"):
-//   - Minimum 5 minutes hold time between switches for the same group;
-//   - Only switch when current selected node is dead (timeout / 0 KB/s), OR current throughput dropped below
-//     60% of the best candidate AND best candidate is at least 2x faster than current.
 func (a *App) runBandwidthAutoLoop(ctx context.Context) {
-	// Wait for mihomo to settle.
 	select {
 	case <-ctx.Done():
 		return
 	case <-time.After(120 * time.Second):
 	}
-	a.bwAutoJob.mu.Lock()
-	a.bwAutoJob.lastSwitch = map[string]time.Time{}
-	a.bwAutoJob.mu.Unlock()
-
 	ticker := time.NewTicker(10 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -130,26 +102,27 @@ func (a *App) runBandwidthAutoLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.evaluateBandwidthAutoGroups(ctx)
+			a.evaluateBandwidthAutoGroupsForce(ctx, false, "")
 		}
 	}
 }
 
-func (a *App) evaluateBandwidthAutoGroups(ctx context.Context) {
-	a.evaluateBandwidthAutoGroupsForce(ctx, false)
-}
-
-func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) {
+func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool, onlyGroup string) {
 	a.mu.RLock()
-	var enabledGroups []config.ProxyGroupSpec
+	var groups []config.ProxyGroupSpec
 	mode := a.settings.CoreMode
 	for _, g := range a.settings.Groups {
-		if g.BandwidthAuto && g.Type == config.GroupTypeSelect {
-			enabledGroups = append(enabledGroups, g)
+		if g.Type != config.GroupTypeSelect {
+			continue
+		}
+		if onlyGroup != "" && g.Name == onlyGroup {
+			groups = append(groups, g)
+		} else if onlyGroup == "" && g.BandwidthAuto {
+			groups = append(groups, g)
 		}
 	}
 	a.mu.RUnlock()
-	if len(enabledGroups) == 0 || mode == config.CoreModeDirect {
+	if len(groups) == 0 || mode == config.CoreModeDirect {
 		return
 	}
 
@@ -160,6 +133,9 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) 
 	}
 	a.bwAutoJob.Running = true
 	a.bwAutoJob.Message = "正在执行带宽感知自动优选…"
+	if a.bwAutoJob.lastSwitch == nil {
+		a.bwAutoJob.lastSwitch = map[string]time.Time{}
+	}
 	a.bwAutoJob.mu.Unlock()
 
 	defer func() {
@@ -169,17 +145,15 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) 
 		a.bwAutoJob.mu.Unlock()
 	}()
 
-	for _, g := range enabledGroups {
+	for _, g := range groups {
 		if ctx.Err() != nil {
 			return
 		}
 		scores, cur := a.measureGroupCandidates(ctx, g.Name, 8)
-		if cur == "" {
+		if cur == "" || len(scores) == 0 {
 			continue
 		}
 
-		// If `cur` is another group name (nested selector), resolve effective node for delay/throughput sanity.
-		curScore := scores[cur]
 		bestNode := ""
 		bestScore := 0.0
 		for n, sc := range scores {
@@ -187,6 +161,9 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) 
 				bestScore = sc
 				bestNode = n
 			}
+		}
+		if bestNode == "" || bestScore <= 0 {
+			continue
 		}
 
 		a.bwAutoJob.mu.Lock()
@@ -200,49 +177,43 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) 
 
 		shouldSwitch := false
 		reason := ""
-		if force && bestScore > 0 && bestNode != "" {
-			// Manual trigger: always lock group to the concrete fastest measured node right now.
+		if force {
 			if bestNode != cur {
 				shouldSwitch = true
-				reason = fmt.Sprintf("手动带宽优选：已锁定实测最快节点 %s (%.0f KB/s，原出口 %s)", bestNode, bestScore, cur)
+				reason = fmt.Sprintf("已锁定实测最快节点 %s (%.0f KB/s，原出口 %s)", bestNode, bestScore, cur)
 			} else {
+				reason = fmt.Sprintf("当前已是最快节点 %s (%.0f KB/s)", bestNode, bestScore)
 				a.bwAutoJob.mu.Lock()
-				a.bwAutoJob.Message = fmt.Sprintf("当前已是最快节点 %s (%.0f KB/s)", bestNode, bestScore)
+				a.bwAutoJob.Message = reason
 				a.bwAutoJob.mu.Unlock()
 			}
-		} else if !force {
-			// Background 10-min patrol: only switch on failure or >2x advantage with 5-min hold.
-			// Expand nested group leaf score for fair comparison.
-			curLeafScore := curScore
-			curLeafName := cur
-			if curLeafScore <= 0 {
-				probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				leaf, leafErr := a.client.GetGroupNow(probeCtx, cur)
-				cancel()
-				if leafErr == nil && leaf != "" {
-					curLeafName = leaf
-					if ls, ok := scores[leaf]; ok {
-						curLeafScore = ls
-					} else {
-						leafCtx, leafCancel := context.WithTimeout(ctx, 12*time.Second)
-						a.benchSlotMu.Lock()
-						lk, lerr := a.client.ProbeSingleThroughput(leafCtx, a.httpPort, leaf)
-						a.benchSlotMu.Unlock()
-						leafCancel()
-						if lerr == nil {
-							curLeafScore = lk
-						}
-					}
+		} else {
+			// Patrol mode: check current effective leaf throughput; only switch on failure or >2x gap with >=5min hold.
+			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			curLeaf, lerr := a.client.GetGroupNow(probeCtx, cur)
+			cancel()
+			if lerr != nil || curLeaf == "" {
+				curLeaf = cur
+			}
+			curLeafScore, ok := scores[curLeaf]
+			if !ok && curLeaf != cur {
+				leafCtx, leafCancel := context.WithTimeout(ctx, 10*time.Second)
+				a.benchSlotMu.Lock()
+				lk, perr := a.client.ProbeSingleThroughput(leafCtx, a.httpPort, curLeaf)
+				a.benchSlotMu.Unlock()
+				leafCancel()
+				if perr == nil {
+					curLeafScore = lk
 				}
 			}
-			if bestScore > 0 && bestNode != "" && bestNode != curLeafName {
-				if curLeafScore <= 0 {
-					shouldSwitch = true
-					reason = fmt.Sprintf("当前节点 %s 不可用，自动切至高速节点 %s (%.0f KB/s)", curLeafName, bestNode, bestScore)
-				} else if bestScore >= 2*curLeafScore && bestScore > 1.5*curLeafScore+100 && holdElapsed >= 5*time.Minute {
-					shouldSwitch = true
-					reason = fmt.Sprintf("当前节点 %s 带宽 %.0f KB/s 明显低于最快节点 %s (%.0f KB/s)，自动切换", curLeafName, curLeafScore, bestNode, bestScore)
-				}
+			if curLeafScore <= 0 {
+				shouldSwitch = true
+				reason = fmt.Sprintf("当前链路 %s 超时不可用，自动切至 %s (%.0f KB/s)", curLeaf, bestNode, bestScore)
+			} else if bestNode != curLeaf && bestScore >= 2*curLeafScore && bestScore > 1.5*curLeafScore+100 && holdElapsed >= 5*time.Minute {
+				shouldSwitch = true
+				reason = fmt.Sprintf("当前链路 %s 带宽 %.0f KB/s 低于最快节点 %s (%.0f KB/s) 一半以上，自动切换", curLeaf, curLeafScore, bestNode, bestScore)
+			} else {
+				reason = fmt.Sprintf("巡检完成：当前链路 %s (%.0f KB/s) 状态正常", curLeaf, curLeafScore)
 			}
 		}
 
@@ -253,43 +224,78 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) 
 			if err == nil {
 				log.Printf("[bw-auto] group %s switched from %s to %s: %s", g.Name, cur, bestNode, reason)
 				a.bwAutoJob.mu.Lock()
-				if a.bwAutoJob.lastSwitch != nil {
-					a.bwAutoJob.lastSwitch[g.Name] = time.Now()
-				}
+				a.bwAutoJob.lastSwitch[g.Name] = time.Now()
 				a.bwAutoJob.Message = reason
 				a.bwAutoJob.mu.Unlock()
-				// Move bestNode to front of group.Proxies in settings too so config reloads preserve choice.
+
 				a.mu.Lock()
 				for i := range a.settings.Groups {
 					if a.settings.Groups[i].Name == g.Name {
-						a.settings.Groups[i].Proxies = append([]string{bestNode}, removeStr(a.settings.Groups[i].Proxies, bestNode)...)
+						// Put bestNode first and remove old nested AUTO-DELAY front position only when locking explicitly.
+						rest := removeStr(a.settings.Groups[i].Proxies, bestNode)
+						if force {
+							// Remove nested groups when manually locking so PROXY stays pinned to concrete node.
+							var filtered []string
+							for _, m := range rest {
+								isGrp := false
+								for _, og := range a.settings.Groups {
+									if og.Name == m {
+										isGrp = true
+										break
+									}
+								}
+								if !isGrp {
+									filtered = append(filtered, m)
+								}
+							}
+							rest = filtered
+						}
+						a.settings.Groups[i].Proxies = append([]string{bestNode}, rest...)
 					}
 				}
 				snap := a.settings
 				a.mu.Unlock()
-				_ = saveSettingsOnly(snap)
+				_ = config.SaveUser(a.dataDir, snap)
+				_ = a.writeConfigFileOnly()
+			} else {
+				reason = "切换失败：" + err.Error()
+				a.bwAutoJob.mu.Lock()
+				a.bwAutoJob.Message = reason
+				a.bwAutoJob.mu.Unlock()
 			}
+		} else if reason != "" {
+			a.bwAutoJob.mu.Lock()
+			a.bwAutoJob.Message = reason
+			a.bwAutoJob.mu.Unlock()
 		}
 	}
 }
 
+func (a *App) writeConfigFileOnly() error {
+	_, _, err := a.writeConfigFile()
+	return err
+}
 
-// handleGroupBandwidthAuto toggles or triggers an immediate bandwidth-aware selection run for a group.
+// handleGroupBandwidthAuto supports:
+//   - {"group":"X", "action":"toggle"} -> toggles periodic bandwidth_auto flag & runs once when enabled
+//   - {"group":"X", "action":"run"}    -> runs one-off bandwidth test & locks group X to fastest concrete node now
 func (a *App) handleGroupBandwidthAuto(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Group string `json:"group"`
-		Run   bool   `json:"run"`
+		Group  string `json:"group"`
+		Action string `json:"action"`
+		Run    bool   `json:"run"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	req.Group = strings.TrimSpace(req.Group)
 
-	if req.Group != "" && !req.Run {
+	if req.Group != "" && req.Action == "toggle" {
+		enabledNow := false
 		a.mu.Lock()
 		found := false
 		for i := range a.settings.Groups {
 			if a.settings.Groups[i].Name == req.Group {
 				a.settings.Groups[i].BandwidthAuto = !a.settings.Groups[i].BandwidthAuto
-				req.Run = a.settings.Groups[i].BandwidthAuto
+				enabledNow = a.settings.Groups[i].BandwidthAuto
 				found = true
 			}
 		}
@@ -300,20 +306,24 @@ func (a *App) handleGroupBandwidthAuto(w http.ResponseWriter, r *http.Request) {
 		}
 		a.saveCurrentSettings()
 		a.applyEngineNoError()
+		if enabledNow {
+			go a.evaluateBandwidthAutoGroupsForce(context.Background(), true, req.Group)
+		}
+	} else if req.Group != "" {
+		go a.evaluateBandwidthAutoGroupsForce(context.Background(), true, req.Group)
+	} else {
+		go a.evaluateBandwidthAutoGroupsForce(context.Background(), false, "")
 	}
-
-	go a.evaluateBandwidthAutoGroupsForce(context.Background(), true)
 
 	a.bwAutoJob.mu.Lock()
 	defer a.bwAutoJob.mu.Unlock()
-	res := map[string]any{
-		"ok":        true,
-		"running":   a.bwAutoJob.Running,
-		"message":   a.bwAutoJob.Message,
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"running":    a.bwAutoJob.Running,
+		"message":    a.bwAutoJob.Message,
 		"updated_at": a.bwAutoJob.UpdatedAt,
-		"scores":    a.bwAutoJob.Scores,
-	}
-	writeJSON(w, http.StatusOK, res)
+		"scores":     a.bwAutoJob.Scores,
+	})
 }
 
 func (a *App) applyEngineNoError() {
@@ -321,18 +331,3 @@ func (a *App) applyEngineNoError() {
 	defer cancel()
 	_ = a.applyEngine(ctx)
 }
-
-// getGroupBandwidthAutoState returns map[groupName]bool of enabled bandwidth_auto flags.
-func (a *App) getGroupBandwidthAutoState() map[string]bool {
-	out := map[string]bool{}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	for _, g := range a.settings.Groups {
-		if g.BandwidthAuto {
-			out[g.Name] = true
-		}
-	}
-	return out
-}
-
-var _ = sort.Strings

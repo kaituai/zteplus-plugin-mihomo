@@ -178,7 +178,7 @@
       btn.onclick = function () {
         var gn = btn.getAttribute('data-group');
         btn.disabled = true; btn.textContent = '测速评估中…';
-        MH.api('api/group/bandwidth-auto', { group: gn }).then(function () {
+        MH.api('api/group/bandwidth-auto', { group: gn, action: 'toggle' }).then(function () {
           MH.toast('已开始实测「' + gn + '」节点下载带宽并优选最快线路（后台 10 分钟自动巡检）', 'ok');
           setTimeout(function () {
             loadGroups(false);
