@@ -200,35 +200,50 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool) 
 
 		shouldSwitch := false
 		reason := ""
-		if bestScore > 0 && bestNode != "" && bestNode != cur {
-			// Find effective leaf of current target (if current is a nested group, don't override unless dead).
-			curIsGroup := scores[cur] == 0 && curScore == 0 && bestScore > 0
-			// Distinguish timeout vs nested group: query GetGroupNow on cur to see if it is a group.
-			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			leaf, leafErr := a.client.GetGroupNow(probeCtx, cur)
-			cancel()
-			if leafErr == nil && leaf != "" {
-				leafCtx, leafCancel := context.WithTimeout(ctx, 12*time.Second)
-				a.benchSlotMu.Lock()
-				leafKbps, lerr := a.client.ProbeSingleThroughput(leafCtx, a.httpPort, leaf)
-				a.benchSlotMu.Unlock()
-				leafCancel()
-				if lerr != nil || leafKbps <= 0 || (leafKbps < 0.6*bestScore && bestScore >= 2*leafKbps) {
-					if force || holdElapsed >= 2*time.Minute || lerr != nil {
-						shouldSwitch = true
-						reason = fmt.Sprintf("当前链路 %s → %s 带宽仅 %.0f KB/s，自动切换至高速节点 %s (%.0f KB/s)", g.Name, leaf, leafKbps, bestNode, bestScore)
+		if force && bestScore > 0 && bestNode != "" {
+			// Manual trigger: always lock group to the concrete fastest measured node right now.
+			if bestNode != cur {
+				shouldSwitch = true
+				reason = fmt.Sprintf("手动带宽优选：已锁定实测最快节点 %s (%.0f KB/s，原出口 %s)", bestNode, bestScore, cur)
+			} else {
+				a.bwAutoJob.mu.Lock()
+				a.bwAutoJob.Message = fmt.Sprintf("当前已是最快节点 %s (%.0f KB/s)", bestNode, bestScore)
+				a.bwAutoJob.mu.Unlock()
+			}
+		} else if !force {
+			// Background 10-min patrol: only switch on failure or >2x advantage with 5-min hold.
+			// Expand nested group leaf score for fair comparison.
+			curLeafScore := curScore
+			curLeafName := cur
+			if curLeafScore <= 0 {
+				probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				leaf, leafErr := a.client.GetGroupNow(probeCtx, cur)
+				cancel()
+				if leafErr == nil && leaf != "" {
+					curLeafName = leaf
+					if ls, ok := scores[leaf]; ok {
+						curLeafScore = ls
+					} else {
+						leafCtx, leafCancel := context.WithTimeout(ctx, 12*time.Second)
+						a.benchSlotMu.Lock()
+						lk, lerr := a.client.ProbeSingleThroughput(leafCtx, a.httpPort, leaf)
+						a.benchSlotMu.Unlock()
+						leafCancel()
+						if lerr == nil {
+							curLeafScore = lk
+						}
 					}
 				}
 			}
-
-			if curScore <= 0 {
-				shouldSwitch = true
-				reason = fmt.Sprintf("当前节点 %s 不可用，自动切至高速节点 %s (%.0f KB/s)", cur, bestNode, bestScore)
-			} else if bestScore >= 2*curScore && bestScore > 1.5*curScore+100 && curScore < 0.6*bestScore && (force || holdElapsed >= 5*time.Minute) {
-				shouldSwitch = true
-				reason = fmt.Sprintf("当前节点 %s 带宽 %.0f KB/s 明显低于最快节点 %s (%.0f KB/s)，自动切换", cur, curScore, bestNode, bestScore)
+			if bestScore > 0 && bestNode != "" && bestNode != curLeafName {
+				if curLeafScore <= 0 {
+					shouldSwitch = true
+					reason = fmt.Sprintf("当前节点 %s 不可用，自动切至高速节点 %s (%.0f KB/s)", curLeafName, bestNode, bestScore)
+				} else if bestScore >= 2*curLeafScore && bestScore > 1.5*curLeafScore+100 && holdElapsed >= 5*time.Minute {
+					shouldSwitch = true
+					reason = fmt.Sprintf("当前节点 %s 带宽 %.0f KB/s 明显低于最快节点 %s (%.0f KB/s)，自动切换", curLeafName, curLeafScore, bestNode, bestScore)
+				}
 			}
-			_ = curIsGroup
 		}
 
 		if shouldSwitch {
