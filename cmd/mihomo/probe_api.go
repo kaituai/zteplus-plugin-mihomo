@@ -107,8 +107,9 @@ func (a *App) handleExitInfoGet(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleExitInfoProbe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Group string `json:"group"`
-		Node  string `json:"node"`
+		Group string   `json:"group"`
+		Node  string   `json:"node"`
+		Names []string `json:"names"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	req.Node = strings.TrimSpace(req.Node)
@@ -149,19 +150,26 @@ func (a *App) handleExitInfoProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	a.exitJob.mu.Unlock()
 
-	go func(groupName string) {
+	go func(groupName string, fixedNames []string) {
 		defer func() {
 			a.exitJob.mu.Lock()
 			a.exitJob.Running = false
 			a.exitJob.mu.Unlock()
 			a.persistExitCache()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		defer cancel()
-		raw, err := a.client.ProxiesRaw(ctx)
 		var candidates []string
-		if err == nil {
-			candidates = extractConcreteProxyNamesForGroup(raw, groupName)
+		if len(fixedNames) > 0 {
+			candidates = fixedNames
+			if len(candidates) > 32 {
+				candidates = candidates[:32]
+			}
+		} else {
+			raw, err := a.client.ProxiesRaw(ctx)
+			if err == nil {
+				candidates = extractConcreteProxyNamesForGroup(raw, groupName)
+			}
 		}
 		if len(candidates) == 0 {
 			a.exitJob.mu.Lock()
@@ -169,7 +177,7 @@ func (a *App) handleExitInfoProbe(w http.ResponseWriter, r *http.Request) {
 			a.exitJob.mu.Unlock()
 			return
 		}
-		if len(candidates) > 16 {
+		if len(candidates) > 16 && len(fixedNames) == 0 {
 			candidates = candidates[:16]
 		}
 		okCount := 0
@@ -197,7 +205,7 @@ func (a *App) handleExitInfoProbe(w http.ResponseWriter, r *http.Request) {
 		a.exitJob.mu.Lock()
 		a.exitJob.Message = fmt.Sprintf("落地探测完成（%s）：成功 %d / %d 个节点", groupLabelOrAll(groupName), okCount, len(candidates))
 		a.exitJob.mu.Unlock()
-	}(req.Group)
+	}(req.Group, req.Names)
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已开始探测本组节点真实落地 IP 与地区（独立通道，不影响当前出口）"})
 }

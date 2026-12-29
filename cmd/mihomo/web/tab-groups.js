@@ -119,9 +119,9 @@
         html += '<button type="button" class="btn ' + (g.bandwidth_auto ? 'primary ' : '') + 'mini-btn bw-auto-btn" data-group="' + esc(g.name) + '" title="按真实下载带宽自动优选最快节点（每 10 分钟检查一次，仅慢于最快节点一半以上才切换，防抖动）">' + (g.bandwidth_auto ? '带宽优选✓' : '带宽优选') + '</button>';
       }
       html += '<button type="button" class="btn mini-btn g-pick-btn" data-group="' + esc(g.name) + '">挑成员</button>';
-      html += '<button type="button" class="btn ghost mini-btn g-edit-btn" data-group="' + esc(g.name) + '">编辑</button>';
+      html += '<button type="button" class="btn mini-btn btn-edit-blue g-edit-btn" data-group="' + esc(g.name) + '">编辑</button>';
       if (!isBuiltin) {
-        html += '<button type="button" class="btn ghost mini-btn g-del-btn" data-group="' + esc(g.name) + '">删除</button>';
+        html += '<button type="button" class="btn mini-btn btn-del-red g-del-btn" data-group="' + esc(g.name) + '">删除</button>';
       }
       html += '</div></div>';
 
@@ -171,7 +171,7 @@
     Array.prototype.forEach.call(gl.querySelectorAll('.test-g-btn'), function (btn) {
       btn.onclick = function () {
         var gn = btn.getAttribute('data-group');
-        btn.disabled = true; btn.textContent = '测速中…';
+        MH.setBtnLoading(btn, true, '测速中');
         MH.api('api/group/delay', { group: gn }).then(function (r) {
           Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
           groupSortModes[gn] = 'delay';
@@ -183,7 +183,7 @@
     Array.prototype.forEach.call(gl.querySelectorAll('.bw-g-btn'), function (btn) {
       btn.onclick = function () {
         var gn = btn.getAttribute('data-group');
-        btn.disabled = true; btn.textContent = '测带宽中…';
+        MH.setBtnLoading(btn, true, '测带宽中');
         MH.api('api/benchmark', { group: gn }).then(function (res) {
           MH.toast((res && res.message) || ('已开始测试「' + gn + '」节点下载带宽'), 'ok');
           pollBenchmark();
@@ -193,7 +193,7 @@
     Array.prototype.forEach.call(gl.querySelectorAll('.exit-g-btn'), function (btn) {
       btn.onclick = function () {
         var gn = btn.getAttribute('data-group');
-        btn.disabled = true; btn.textContent = '探测中…';
+        MH.setBtnLoading(btn, true, '探测中');
         MH.api('api/exit-info/probe', { group: gn }).then(function (res) {
           MH.toast((res && res.message) || ('已开始探测「' + gn + '」节点落地 IP'), 'ok');
           pollExitProbe();
@@ -203,7 +203,7 @@
     Array.prototype.forEach.call(gl.querySelectorAll('.bw-auto-btn'), function (btn) {
       btn.onclick = function () {
         var gn = btn.getAttribute('data-group');
-        btn.disabled = true; btn.textContent = '测速评估中…';
+        MH.setBtnLoading(btn, true, '测速评估中');
         MH.api('api/group/bandwidth-auto', { group: gn, action: 'toggle' }).then(function () {
           MH.toast('已开始实测「' + gn + '」节点下载带宽并优选最快线路（后台 10 分钟自动巡检）', 'ok');
           setTimeout(function () {
@@ -542,7 +542,7 @@
     if ($('btnGroupPageSortDelay')) {
       $('btnGroupPageSortDelay').onclick = function () {
         var btn = $('btnGroupPageSortDelay');
-        btn.disabled = true; btn.textContent = '测延迟中…';
+        MH.setBtnLoading(btn, true, '测延迟中');
         groupSortModeGlobal = 'delay';
         groupSortModes = {};
         var targets = state.groupsInfo.filter(function (g) {
@@ -551,9 +551,12 @@
         targets.sort(function (a, b) { if (a === 'PROXY') return -1; if (b === 'PROXY') return 1; return 0; });
         // Sequential groups (bounded by backend 6-slot pool) to protect memory; update display as each completes.
         var chain = Promise.resolve();
+        var doneCount = 0;
         targets.forEach(function (gn) {
           chain = chain.then(function () {
-            if (btn.textContent.indexOf('测延迟') < 0) btn.textContent = '测延迟中…';
+            doneCount++;
+            var sp = btn.querySelector('.btn-load-txt');
+            if (sp) sp.textContent = '测延迟 ' + doneCount + '/' + targets.length;
             return MH.api('api/group/delay', { group: gn }).then(function (r) {
               Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
               renderGroups();
@@ -563,7 +566,7 @@
         chain.then(function () {
           MH.toast('各分组延迟测试完成，已按延迟从低到高排序', 'ok');
         }).finally(function () {
-          btn.disabled = false; btn.textContent = '测延迟并按延迟排序';
+          MH.setBtnLoading(btn, false);
         });
       };
     }
@@ -613,7 +616,7 @@
       var oldG = null;
       state.groupsInfo.forEach(function (x) { if (x.name === oldName) oldG = x; });
       var btn = $('btnConfirmGroupModal');
-      btn.disabled = true; btn.textContent = '保存中…';
+      MH.setBtnLoading(btn, true, '保存中');
       MH.api('api/groups/upsert', {
         old_name: oldName,
         name: name,
@@ -634,7 +637,7 @@
           if (MH.refreshOverview) MH.refreshOverview();
         });
       }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); }).finally(function () {
-        btn.disabled = false; btn.textContent = '保存分组';
+        MH.setBtnLoading(btn, false);
       });
     };
 
@@ -648,7 +651,7 @@
         });
         if (!names.length) { MH.toast('当前筛选结果为空', 'warn'); return; }
         var btn = $('btnGroupPickDelayTest');
-        btn.disabled = true; btn.textContent = '测速中…';
+        MH.setBtnLoading(btn, true, '测速中');
         MH.api('api/pool/delay', { names: names }).then(function (r) {
           Object.keys(r.delays || {}).forEach(function (k) { state.delayCache[k] = r.delays[k]; });
           names.forEach(function (n) { if (state.delayCache[n] === undefined) state.delayCache[n] = 0; });
@@ -656,7 +659,7 @@
           renderGroupPickList();
           MH.toast('延迟测速完成，已按延迟从低到高排序', 'ok');
         }).catch(function (e) { MH.toast('测速失败：' + e.message, 'err'); }).finally(function () {
-          btn.disabled = false; btn.textContent = '测延迟排序';
+          MH.setBtnLoading(btn, false);
         });
       };
     }
@@ -680,7 +683,7 @@
       if (!g) return;
       var chosen = Object.keys(pickChecked).filter(function (k) { return pickChecked[k]; });
       var btn = $('btnConfirmGroupPick');
-      btn.disabled = true; btn.textContent = '保存中…';
+      MH.setBtnLoading(btn, true, '保存中');
       MH.api('api/groups/upsert', {
         old_name: g.name,
         name: g.name,
@@ -701,7 +704,7 @@
           if (MH.refreshOverview) MH.refreshOverview();
         });
       }).catch(function (e) { MH.toast('保存失败：' + e.message, 'err'); }).finally(function () {
-        btn.disabled = false; btn.textContent = '保存成员';
+        MH.setBtnLoading(btn, false);
       });
     };
   }

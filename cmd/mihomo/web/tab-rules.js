@@ -777,7 +777,7 @@
       if (ed) ed.onclick = function () { openRPEditModal(idx); };
       var ud = el.querySelector('.rp-update');
       if (ud) ud.onclick = function () {
-        ud.disabled = true; ud.textContent = '更新中…';
+        MH.setBtnLoading(ud, true, '更新中');
         MH.api('api/rule-provider/update', { id: rp.id }).then(function (res) {
           MH.toast((res && res.message) || '规则集已重新下载', 'ok');
           setTimeout(function () { if (state.currentTab === 'rules') loadRules(); }, 2500);
@@ -1025,7 +1025,7 @@
   function initRulesTab() {
     $('btnFlushFakeIP').onclick = function () {
       var btn = $('btnFlushFakeIP');
-      btn.disabled = true; btn.textContent = '清理中…';
+      MH.setBtnLoading(btn, true, '清理中');
       MH.api('api/cache/fakeip/flush', { close_connections: false }).then(function (res) {
         MH.toast((res && res.message) || 'Fake-IP 缓存已清理', 'ok');
       }).catch(function (e) { MH.toast('清理失败：' + e.message, 'err'); }).finally(function () {
@@ -1152,7 +1152,7 @@
 
     $('btnSceneSetup').onclick = function () {
       var btn = $('btnSceneSetup');
-      btn.disabled = true; btn.textContent = '正在创建分组并启用…';
+      MH.setBtnLoading(btn, true, '正在创建分组并启用');
       MH.api('api/scene-rules/setup', {}).then(function () {
         MH.toast('已创建「PLAY-低延迟」与「下载加速」分组并开启 Play 浏览/下载分离！可到「代理分组」挑选下载加速节点。', 'ok');
         MH.ensureGroupNames().then(loadRules);

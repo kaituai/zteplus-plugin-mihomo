@@ -39,23 +39,59 @@
     setInterval(checkBuildId, 4000);
   };
 
+  function copyTextSafe(text, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { MH.toast(okMsg || '已复制到剪贴板', 'ok'); }).catch(function () { fallbackCopy(text, okMsg); });
+    } else {
+      fallbackCopy(text, okMsg);
+    }
+  }
+  function fallbackCopy(text, okMsg) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      MH.toast(okMsg || '已复制到剪贴板', 'ok');
+    } catch (_) { MH.toast('复制失败，请手动复制：' + text, 'warn'); }
+  }
+
   // ---- LAN Shared Proxy (Settings tab) ----
+  var lastLanBaseUrl = 'http://10.10.0.1:7890';
+
   function renderLanProxyState(cs) {
     var sw = $('swLanProxy');
     if (!sw) return;
+    var ip = cs.lan_ip || '10.10.0.1';
+    var port = cs.lan_proxy_port || 7890;
+    var url = 'http://' + ip + ':' + port;
+    var surl = 'socks5://' + ip + ':' + port;
+    lastLanBaseUrl = url;
     sw.checked = !!cs.lan_proxy_enabled;
-    $('inpLanProxyPort').value = cs.lan_proxy_port || 7890;
-    $('inpLanProxyUser').value = cs.lan_proxy_user || '';
-    $('inpLanProxyPass').value = '';
-    $('inpLanProxyPass').placeholder = cs.lan_proxy_has_pass ? '已设置密码（留空保持不变）' : '留空则不启用密码认证';
-    var url = 'http://' + (cs.lan_ip || '10.10.0.1') + ':' + (cs.lan_proxy_port || 7890);
-    $('lanProxyUrlText').textContent = url;
+    if ($('lanProxySwitchLabel')) $('lanProxySwitchLabel').textContent = cs.lan_proxy_enabled ? '已开启' : '开启共享';
+    if ($('inpLanProxyPort')) $('inpLanProxyPort').value = port;
+    if ($('inpLanProxyUser')) $('inpLanProxyUser').value = cs.lan_proxy_user || '';
+    if ($('inpLanProxyPass')) {
+      $('inpLanProxyPass').value = '';
+      $('inpLanProxyPass').placeholder = cs.lan_proxy_has_pass ? '已设置密码（留空保持不变）' : '留空则不启用密码认证';
+    }
+    if ($('lanProxyUrlText')) $('lanProxyUrlText').textContent = url;
+    if ($('lanProxySocksText')) $('lanProxySocksText').textContent = surl;
     var statusB = $('lanProxyStatusBadge');
-    statusB.className = 'badge ' + (cs.lan_proxy_enabled ? 'green' : 'muted');
-    statusB.textContent = cs.lan_proxy_enabled ? '已开启 · 仅监听 ' + (cs.lan_ip || 'LAN IP') : '默认关闭';
-    $('lanProxyExamples').textContent =
-      'git config --global http.proxy ' + url + '\n' +
-      'export HTTP_PROXY=' + url + ' HTTPS_PROXY=' + url;
+    if (statusB) {
+      statusB.className = 'badge ' + (cs.lan_proxy_enabled ? 'green' : 'muted');
+      statusB.textContent = cs.lan_proxy_enabled ? '已开启 · 仅内网可达' : '当前已关闭';
+    }
+    if ($('lanProxyExamples')) {
+      var authPart = (cs.lan_proxy_user && cs.lan_proxy_has_pass) ? (cs.lan_proxy_user + ':***@') : '';
+      var authUrl = 'http://' + authPart + ip + ':' + port;
+      $('lanProxyExamples').textContent =
+        'export HTTP_PROXY=' + authUrl + '\n' +
+        'export HTTPS_PROXY=' + authUrl + '\n' +
+        'git config --global http.proxy ' + authUrl;
+    }
   }
 
   function loadLanProxySettings() {
@@ -74,7 +110,7 @@
     if (pass) payload.lan_proxy_pass = pass;
     if (extra) Object.keys(extra).forEach(function (k) { payload[k] = extra[k]; });
     var btn = $('btnSaveLanProxy');
-    btn.disabled = true; btn.textContent = '正在应用…';
+    MH.setBtnLoading(btn, true, '保存应用中');
     MH.api('api/core-settings', payload).then(function () {
       return MH.api('api/core-settings');
     }).then(function (cs) {
@@ -84,7 +120,7 @@
       MH.toast('保存失败：' + e.message, 'err');
       loadLanProxySettings();
     }).finally(function () {
-      btn.disabled = false; btn.textContent = '保存共享代理设置';
+      MH.setBtnLoading(btn, false);
     });
   }
 
@@ -242,65 +278,174 @@
     return { keep: keepMap, dup: dupMap };
   }
 
-  function renderHealthModal(r) {
+  var lastHealthAt = '-';
+
+  function renderHealthModal(r, showIntro) {
     if (r) {
       healthData.entries = r.entries || [];
       healthData.tested_all = !!r.tested_all;
-      $('phSummaryText').textContent = r.message || '点击「开始全池体检」测试延迟并扫描重复节点';
+      if (r.at) lastHealthAt = r.at;
+      if ($('phSummaryText')) $('phSummaryText').textContent = r.running ? (r.message || '正在体检中…') : (r.message || '');
     }
-    var btnRun = $('btnRunPoolHealth');
-    if (btnRun) { btnRun.disabled = !!r && !!r.running; btnRun.textContent = (r && r.running) ? '正在体检中…' : '开始全池体检（含延迟）'; }
+    var isRunning = !!(r && r.running);
+
+    // Intro vs Report panels: show intro when user just opened modal and explicitly requested intro OR no prior report & not running.
+    var hasReport = (healthData.entries && healthData.entries.length > 0) && (healthData.tested_all || healthFilter !== 'flagged');
+    if (showIntro || (!healthData.tested_all && !isRunning && !healthData._startedSession)) {
+      if ($('phIntroPanel')) $('phIntroPanel').style.display = '';
+      if ($('phReportPanel')) $('phReportPanel').style.display = 'none';
+      var btnRun = $('btnRunPoolHealth');
+      if (btnRun) {
+        if (isRunning) MH.setBtnLoading(btnRun, true, '正在体检中');
+        else MH.setBtnLoading(btnRun, false);
+      }
+      MH.sync();
+      return;
+    }
+
+    if ($('phIntroPanel')) $('phIntroPanel').style.display = 'none';
+    if ($('phReportPanel')) $('phReportPanel').style.display = '';
 
     var all = poolCheckedHealth();
     var di = dupInfo(all);
     var dupNames = Object.keys(di.dup);
     var deadNames = healthData.tested_all ? all.filter(function (it) { return it.tested && it.delay <= 0; }).map(function (it) { return it.name; }) : [];
 
-    $('phStatDup').textContent = dupNames.length + ' 条';
-    $('phStatDead').textContent = healthData.tested_all ? (deadNames.length + ' 个') : '未测';
-    $('phCleanDups').disabled = dupNames.length === 0;
-    $('phCleanDead').disabled = !healthData.tested_all || deadNames.length === 0;
+    // Stats: total, dup count, dead count, median delay
+    if ($('phStatTotal')) $('phStatTotal').textContent = String(all.length);
+    if ($('phStatDup')) $('phStatDup').textContent = String(dupNames.length);
+    if ($('phStatDead')) $('phStatDead').textContent = healthData.tested_all ? String(deadNames.length) : '未测';
+    var okDelays = all.filter(function (it) { return it.tested && it.delay > 0; }).map(function (it) { return it.delay; }).sort(function (a, b) { return a - b; });
+    var median = '-';
+    if (okDelays.length) {
+      var mid = Math.floor(okDelays.length / 2);
+      median = (okDelays.length % 2 ? okDelays[mid] : Math.round((okDelays[mid - 1] + okDelays[mid]) / 2)) + 'ms';
+    }
+    if ($('phStatMedian')) $('phStatMedian').textContent = median;
+    if ($('phAtBadge')) $('phAtBadge').textContent = lastHealthAt || '报告';
+    if ($('phSummaryText2')) {
+      $('phSummaryText2').textContent = isRunning
+        ? ('正在体检中，完成后自动更新报告…')
+        : ('体检结论：共 ' + all.length + ' 条线路，可用 ' + (healthData.tested_all ? (all.length - deadNames.length) : '-') + ' 条，重复冗余 ' + dupNames.length + ' 条，超时失效 ' + deadNames.length + ' 个。');
+    }
+
+    var btnRe = $('btnRunPoolHealthAgain');
+    if (btnRe) {
+      if (isRunning) MH.setBtnLoading(btnRe, true, '体检中');
+      else MH.setBtnLoading(btnRe, false);
+    }
+
+    if ($('phCleanDups')) $('phCleanDups').disabled = isRunning || dupNames.length === 0;
+    if ($('phCleanDead')) $('phCleanDead').disabled = isRunning || !healthData.tested_all || deadNames.length === 0;
 
     var shown = all.filter(function (it) {
       if (healthFilter === 'dup') return !!di.dup[it.name];
       if (healthFilter === 'dead') return it.tested && it.delay <= 0;
       if (healthFilter === 'all') return true;
-      // flagged: dup OR dead (or all when neither found so user sees pool)
       return !!di.dup[it.name] || (it.tested && it.delay <= 0);
     });
-    if (healthFilter === 'flagged' && !shown.length) shown = all.slice(0, 40);
+    if (false) {
+      // Show top healthy ones as preview? Better show clean empty box! User asked clean report.
+    }
+
     var hSort = ($('phSortBy') && $('phSortBy').value) || 'default';
     shown = MH.sortItemsByMode(shown, hSort, function (it) { return it.name; }, function (it) {
       return (it.tested && it.delay > 0) ? it.delay : MH.getDelayFor(it.name);
     });
 
-    var html = shown.map(function (it) {
+    // Keep preview limited to 150 rows for snappy DOM rendering (full list exported in downloaded report)
+    var renderList = shown.slice(0, 150);
+    var html = renderList.map(function (it) {
       var isDup = !!di.dup[it.name];
       var badge = isDup
-        ? '<span class="badge amber" title="与「' + esc(di.dup[it.name]) + '」协议/地址/账号相同">重复（建议留「' + esc(di.dup[it.name]) + '」）</span>'
-        : (di.keep[it.name] && dupNames.length ? '<span class="badge green">保留主项</span>' : '');
-      var dly = !it.tested ? '<span class="badge muted">未测延迟</span>'
+        ? '<span class="badge amber" title="与「' + esc(di.dup[it.name]) + '」相同">重复</span>'
+        : '';
+      var dly = !it.tested ? '<span class="badge muted">未测</span>'
         : (it.delay > 0 ? MH.delayTagHtml(it.name, it.delay) : '<span class="badge red">超时</span>');
       var srcLbl = it.source_type === 'manual' ? '<span class="badge blue">手动</span>' : '<span class="src-pill">' + esc(it.source_name || '订阅') + '</span>';
+      var gTxt = (it.groups || []).join('、') || '未加分组';
       return '<tr>' +
         '<td><input type="checkbox" class="ph-pick" value="' + esc(it.name) + '" style="width:15px;height:15px"></td>' +
-        '<td><div class="cell-clip" style="max-width:260px"><b>' + esc(it.name) + '</b> ' + badge + '</div><div class="mini-muted mono">' + esc(it.server + ':' + it.port) + '</div></td>' +
-        '<td class="col-nowrap">' + srcLbl + '</td>' +
-        '<td class="col-nowrap">' + dly + '</td>' +
-        '<td class="sm muted">' + esc((it.groups || []).join('、') || '未加分组') + '</td>' +
+        '<td><div class="cell-clip ell-cell" style="font-weight:600" title="' + esc(it.name) + (isDup ? ('（与 ' + esc(di.dup[it.name]) + ' 重复）') : '') + '">' + esc(it.name) + '</div><div class="mini-muted mono ell-cell" title="' + esc(it.server + ':' + it.port) + '">' + esc(it.server + ':' + it.port) + ' ' + (isDup ? '· 重复' : '') + '</div></td>' +
+        '<td>' + srcLbl + '</td>' +
+        '<td>' + dly + '</td>' +
+        '<td><div class="ell-cell sm muted" title="' + esc(gTxt) + '">' + esc(gTxt) + '</div></td>' +
       '</tr>';
     }).join('');
-    $('phTableBody').innerHTML = html || '<tr><td colspan="5" class="empty" style="padding:22px">没有需要清理的问题节点（或列表为空）</td></tr>';
 
-    Array.prototype.forEach.call(d.querySelectorAll('#phFilterTabs button'), function (b) {
+    $('phTableBody').innerHTML = html;
+    if ($('phEmptyBox')) {
+      $('phEmptyBox').style.display = shown.length ? 'none' : '';
+      $('phEmptyBox').textContent = (healthFilter === 'flagged' && healthData.tested_all && !dupNames.length && !deadNames.length)
+        ? '✓ 体检结果良好：未发现重复冗余节点或超时失效节点！可切换上方「全部线路」查看所有节点。'
+        : '当前筛选条件下没有匹配线路。';
+    }
+    if ($('phTableWrap')) $('phTableWrap').style.display = shown.length ? '' : 'none';
+
+    var dlgRoot = ($('phTableBody') && $('phTableBody').closest('dialog')) || d;
+    Array.prototype.forEach.call(dlgRoot.querySelectorAll('#phFilterTabs button'), function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-phf') === healthFilter ? 'true' : 'false');
     });
     MH.sync();
 
-    if (r && r.running) {
+    if (isRunning) {
       if (healthPollTimer) clearTimeout(healthPollTimer);
       healthPollTimer = setTimeout(pollHealth, 1500);
     }
+  }
+
+  function downloadHealthReport() {
+    var all = poolCheckedHealth();
+    if (!all.length) { MH.toast('当前还没有体检数据可下载，请先点击开始体检', 'warn'); return; }
+    var di = dupInfo(all);
+    var dupNames = Object.keys(di.dup);
+    var deadList = healthData.tested_all ? all.filter(function (it) { return it.tested && it.delay <= 0; }) : [];
+    var okDelays = all.filter(function (it) { return it.tested && it.delay > 0; }).map(function (it) { return it.delay; }).sort(function (a, b) { return a - b; });
+    var avg = okDelays.length ? Math.round(okDelays.reduce(function (a, b) { return a + b; }, 0) / okDelays.length) : 0;
+    var minD = okDelays.length ? okDelays[0] : 0;
+    var maxD = okDelays.length ? okDelays[okDelays.length - 1] : 0;
+
+    var md = '# mihomo 代理节点体检报告\n\n';
+    md += '- 生成时间：' + new Date().toLocaleString() + '（体检批次时间：' + lastHealthAt + '）\n';
+    md += '- 线路总数：' + all.length + ' 条\n';
+    md += '- 测通可用：' + (healthData.tested_all ? okDelays.length : '未测试') + ' 条\n';
+    md += '- 重复冗余：' + dupNames.length + ' 条\n';
+    md += '- 超时失效：' + (healthData.tested_all ? deadList.length : '未测试') + ' 个\n';
+    if (okDelays.length) {
+      md += '- 延迟统计：最低 ' + minD + ' ms · 平均 ' + avg + ' ms · 最高 ' + maxD + ' ms\n';
+    }
+    md += '\n## 一、重复冗余节点清单\n\n';
+    if (dupNames.length) {
+      md += '| 重复节点 | 建议保留的同名线路 | 来源 |\n|---|---|---|\n';
+      all.forEach(function (it) {
+        if (di.dup[it.name]) md += '| ' + it.name + ' | ' + di.dup[it.name] + ' | ' + (it.source_name || it.source_type) + ' |\n';
+      });
+    } else {
+      md += '无重复冗余节点。\n';
+    }
+    md += '\n## 二、超时失效节点清单\n\n';
+    if (healthData.tested_all && deadList.length) {
+      md += '| 节点名称 | 地址 | 来源 | 已加入分组 |\n|---|---|---|---|\n';
+      deadList.forEach(function (it) {
+        md += '| ' + it.name + ' | ' + it.server + ':' + it.port + ' | ' + (it.source_name || it.source_type) + ' | ' + ((it.groups || []).join('、') || '-') + ' |\n';
+      });
+    } else {
+      md += healthData.tested_all ? '无超时失效节点。' : '本次未执行延迟测试。';
+    }
+    md += '\n## 三、全部节点延迟明细\n\n';
+    md += '| 节点名称 | 类型 | 延迟 (ms) | 来源 | 已加入分组 |\n|---|---|---|---|---|\n';
+    MH.sortItemsByMode(all, 'delay', function (it) { return it.name; }, function (it) { return it.delay; }).forEach(function (it) {
+      md += '| ' + it.name + ' | ' + it.type + ' | ' + (it.tested ? (it.delay > 0 ? it.delay : '超时') : '未测') + ' | ' + (it.source_name || it.source_type) + ' | ' + ((it.groups || []).join('、') || '-') + ' |\n';
+    });
+
+    var blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'mihomo-node-health-report-' + new Date().toISOString().slice(0, 10) + '.md';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+    MH.toast('体检报告已开始下载', 'ok');
   }
 
   function pollHealth() {
@@ -309,16 +454,30 @@
 
   function openPoolHealthModal() {
     healthFilter = 'flagged';
-    MH.openHostModal('poolHealthModal', '节点体检 · 查重与失效线路清理', true);
-    pollHealth().then(function () {
-      MH.api('api/pool/health').then(function (r) {
-        if (!r.at && !r.running) startHealthRun(true);
-        else if (r.running) pollHealth();
-      }).catch(function () {});
-    });
+    MH.openHostModal('poolHealthModal', '节点体检与诊断报告', true);
+    // Load cached result silently: if a completed report already exists show it, otherwise show clean intro card.
+    MH.api('api/pool/health').then(function (r) {
+      if (r && r.running) {
+        healthData._startedSession = true;
+        renderHealthModal(r);
+      } else if (r && r.tested_all && r.entries && r.entries.length) {
+        healthData._startedSession = true;
+        renderHealthModal(r);
+      } else {
+        renderHealthModal(r, true);
+      }
+      // Bind filter tabs inside host dialog via delegated ownerDocument
+      if ($('phSortBy')) $('phSortBy').onchange = function () { renderHealthModal(); };
+      var dlg = ($('phTableBody') && $('phTableBody').closest('dialog')) || d;
+      Array.prototype.forEach.call(dlg.querySelectorAll('#phFilterTabs button'), function (b) {
+        b.onclick = function () { healthFilter = b.getAttribute('data-phf'); renderHealthModal(); };
+      });
+    }).catch(function () { renderHealthModal(null, true); });
   }
 
   function startHealthRun(testDelays) {
+    healthData._startedSession = true;
+    healthFilter = 'all';
     MH.api('api/pool/health/run', { test_delays: testDelays !== false }).then(function () {
       pollHealth();
     }).catch(function (e) { MH.toast('体检启动失败：' + e.message, 'err'); });
@@ -390,17 +549,18 @@
     // LAN proxy
     if ($('btnSaveLanProxy')) $('btnSaveLanProxy').onclick = function () { saveLanProxySettings(); };
     if ($('swLanProxy')) $('swLanProxy').onchange = function () { saveLanProxySettings(); };
+    if ($('btnCopyLanSocks')) $('btnCopyLanSocks').onclick = function () {
+      var surl = $('lanProxySocksText') ? $('lanProxySocksText').textContent : lastLanBaseUrl.replace('http://', 'socks5://');
+      copyTextSafe(surl, '已复制 SOCKS5 地址：' + surl);
+    };
+    var btnRunAgain = $('btnRunPoolHealthAgain');
+    if (btnRunAgain) btnRunAgain.onclick = function () { startHealthRun(true); };
+    var btnDlRep = $('btnDownloadHealthReport');
+    if (btnDlRep) btnDlRep.onclick = downloadHealthReport;
     if ($('btnClearLanAuth')) $('btnClearLanAuth').onclick = function () {
       saveLanProxySettings({ clear_lan_proxy_auth: true, lan_proxy_user: '' });
     };
-    if ($('btnCopyLanUrl')) $('btnCopyLanUrl').onclick = function () {
-      var t = $('lanProxyUrlText').textContent || '';
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(t).then(function () { MH.toast('已复制代理地址 ' + t, 'ok'); });
-      } else {
-        MH.toast('代理地址：' + t, 'ok');
-      }
-    };
+    if ($('btnCopyLanUrl')) $('btnCopyLanUrl').onclick = function () { copyTextSafe($('lanProxyUrlText').textContent, '已复制 HTTP 代理地址'); };
 
     // Chain proxies
     if ($('btnNewChain')) $('btnNewChain').onclick = function () { openChainModal(-1); };
@@ -414,7 +574,7 @@
         var gs = [];
         Array.prototype.forEach.call(d.querySelectorAll('#chainModalGroups .chm-g:checked'), function (cb) { gs.push(cb.value); });
         var btn = $('btnConfirmChainModal');
-        btn.disabled = true; btn.textContent = '保存中…';
+        MH.setBtnLoading(btn, true, '保存中');
         MH.api('api/chain-proxies/upsert', {
           id: $('chainModalId').value || '',
           name: name, front: front, landing: landing, groups: gs, enabled: true
@@ -432,6 +592,7 @@
     // Pool health modal buttons
     if ($('btnPoolHealth')) $('btnPoolHealth').onclick = openPoolHealthModal;
     if ($('phSortBy')) $('phSortBy').onchange = function () { renderHealthModal(); };
+    setTimeout(function () { if ($('phSortBy')) $('phSortBy').onchange = function () { renderHealthModal(); }; }, 1000);
     if ($('btnRunPoolHealth')) $('btnRunPoolHealth').onclick = function () { startHealthRun(true); };
     if ($('phCleanDups')) $('phCleanDups').onclick = function () {
       var di = dupInfo(healthData.entries || []);
@@ -446,9 +607,6 @@
       Array.prototype.forEach.call(d.querySelectorAll('#phTableBody .ph-pick:checked'), function (cb) { names.push(cb.value); });
       runHealthClean(names, '清理勾选节点');
     };
-    Array.prototype.forEach.call(d.querySelectorAll('#phFilterTabs button'), function (b) {
-      b.onclick = function () { healthFilter = b.getAttribute('data-phf'); renderHealthModal(); };
-    });
 
     // Rule conflict checker
     if ($('btnRuleConflicts')) {

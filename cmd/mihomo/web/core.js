@@ -199,6 +199,32 @@
       '</select>';
   }
 
+  var SPINNER_SVG = '<svg class="btn-spin" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.56"></path></svg>';
+
+  // Unified button loading helper: shows a spinning icon BEFORE the label (never appends "...").
+  // Preserves original label & restores it when loading is set to false.
+  function setBtnLoading(btn, loading, label) {
+    if (!btn) return;
+    if (loading) {
+      if (btn.dataset.loading !== '1') {
+        btn.dataset.origHtml = btn.innerHTML;
+      }
+      btn.dataset.loading = '1';
+      btn.classList.add('is-loading');
+      btn.disabled = true;
+      var txt = label || btn.dataset.loadLabel || (btn.textContent || '').replace(/[…]+$/, '') || '处理中';
+      btn.innerHTML = SPINNER_SVG + '<span class="btn-load-txt">' + esc(txt) + '</span>';
+    } else {
+      btn.dataset.loading = '';
+      btn.classList.remove('is-loading');
+      btn.disabled = false;
+      if (btn.dataset.origHtml) {
+        btn.innerHTML = btn.dataset.origHtml;
+        delete btn.dataset.origHtml;
+      }
+    }
+  }
+
   function targetOptionsHtml(allowReject) {
     var opts = '<option value="DIRECT">直连 (DIRECT)</option>';
     state.groupNames.forEach(function (g) {
@@ -320,6 +346,8 @@
     naturalCmpName: naturalCmpName,
     sortItemsByMode: sortItemsByMode,
     sortModeSelectHtml: sortModeSelectHtml,
+    setBtnLoading: setBtnLoading,
+    spinnerSVG: SPINNER_SVG,
     targetOptionsHtml: targetOptionsHtml,
     fillTargets: fillTargets,
     ensureGroupNames: ensureGroupNames,

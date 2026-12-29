@@ -11,15 +11,15 @@
 
   function ensureHostDialogStyles() {
     var hd = getHostDoc();
-    var existing = hd.getElementById('mihomo-dialog-css-v7');
+    var existing = hd.getElementById('mihomo-dialog-css-v8');
     if (existing) return;
-    ['mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4', 'mihomo-dialog-css-v5', 'mihomo-dialog-css-v6'].forEach(function (id) {
+    ['mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4', 'mihomo-dialog-css-v5', 'mihomo-dialog-css-v6', 'mihomo-dialog-css-v7'].forEach(function (id) {
       var old = hd.getElementById(id);
       if (old && old.parentNode) old.parentNode.removeChild(old);
     });
 
     var st = hd.createElement('style');
-    st.id = 'mihomo-dialog-css-v7';
+    st.id = 'mihomo-dialog-css-v8';
     st.textContent = [
       'dialog.mihomo-dlg{width:min(680px,calc(100vw - 32px))!important;max-width:none!important}',
       'dialog.mihomo-dlg.mihomo-wide{width:min(960px,calc(100vw - 32px))!important}',
@@ -83,7 +83,23 @@
       'dialog.mihomo-dlg .m-table .cell-clip{display:block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       'dialog.mihomo-dlg .m-table tr:last-child td{border-bottom:0}',
       'dialog.mihomo-dlg .m-table td.empty{text-align:center;padding:24px 12px;color:var(--muted)}',
-      'dialog.mihomo-dlg .m-table .btn.mini-btn{min-height:28px;padding:3px 9px;font-size:12px;border-radius:8px}',
+      'dialog.mihomo-dlg .m-table .btn.mini-btn{height:28px;min-height:28px;padding:2px 9px;font-size:12px;border-radius:7px}',
+      'dialog.mihomo-dlg .btn{height:34px;padding:4px 12px;font-size:12.5px;line-height:1.2;display:inline-flex;align-items:center;justify-content:center;gap:5px;box-sizing:border-box}',
+      'dialog.mihomo-dlg .btn.mini-btn{height:32px;padding:3px 10px;font-size:12px;border-radius:8px}',
+      'dialog.mihomo-dlg .select-trigger{height:34px;min-height:34px}',
+      'dialog.mihomo-dlg .m-table td{overflow:hidden}',
+      'dialog.mihomo-dlg .badge,dialog.mihomo-dlg .src-pill{white-space:nowrap!important;display:inline-block}',
+      'dialog.mihomo-dlg .ph-table-scroll th:nth-child(3),dialog.mihomo-dlg .ph-table-scroll td:nth-child(3){white-space:nowrap}',
+      'dialog.mihomo-dlg .m-table .pool-tag{display:inline-flex;align-items:center;margin:2px 4px 2px 0}',
+      'dialog.mihomo-dlg .ph-toolbar{display:flex;flex-direction:row;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}',
+      'dialog.mihomo-dlg .ph-toolbar .select-wrap{margin:0!important}',
+      'dialog.mihomo-dlg .ph-intro-panel{display:flex;flex-direction:column;align-items:center;text-align:center;padding:26px 18px;border:1px dashed var(--border);border-radius:12px;background:var(--field)}',
+      'dialog.mihomo-dlg .ph-intro-icon{font-size:34px;margin-bottom:6px}',
+      'dialog.mihomo-dlg .ph-intro-title{margin:0 0 8px;font-size:16px;color:var(--text)}',
+      'dialog.mihomo-dlg .ph-intro-desc{margin:0 0 16px;font-size:13px;color:var(--muted);max-width:520px;line-height:1.6}',
+      'dialog.mihomo-dlg .ph-empty-box{padding:28px 16px;text-align:center;color:var(--muted);background:var(--field);border:1px dashed var(--border);border-radius:10px;font-size:13px}',
+      'dialog.mihomo-dlg .ph-report-head{display:flex;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}',
+      'dialog.mihomo-dlg .ph-table-wrap td.ell-cell{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       'dialog.mihomo-dlg .pool-tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11px;background:var(--primary-soft);color:var(--primary-text);margin:1px 3px 1px 0}',
       'dialog.mihomo-dlg .sub-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;width:100%}',
       'dialog.mihomo-dlg .sub-card{background:var(--field);border:1px solid var(--border);border-radius:12px;padding:13px 14px;display:flex;flex-direction:column;gap:8px;min-width:0}',
@@ -155,6 +171,11 @@
       'dialog.mihomo-dlg .gp-pick-card .pick-delay{flex-shrink:0;margin-left:auto}',
       'dialog.mihomo-dlg .gp-pick-card .pick-delay .badge{font-size:11px;padding:1px 7px;white-space:nowrap}',
       'dialog.mihomo-dlg .gp-pick-card.is-checked{background:var(--primary-soft);outline:1px solid var(--primary)}',
+      'dialog.mihomo-dlg .btn-spin{display:inline-block;animation:mihomoSpin 0.8s linear infinite}',
+      '@keyframes mihomoSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}',
+      'dialog.mihomo-dlg .btn.is-loading{opacity:0.85}',
+      'dialog.mihomo-dlg .btn.btn-edit-blue{background:rgba(22,99,237,0.1)!important;color:#1d4ed8!important;border-color:rgba(22,99,237,0.24)!important}',
+      'dialog.mihomo-dlg .btn.btn-del-red{background:rgba(220,38,38,0.08)!important;color:#dc2626!important;border-color:rgba(220,38,38,0.22)!important}',
       '@media(max-width:720px){dialog.mihomo-dlg,dialog.mihomo-dlg.mihomo-wide,dialog.mihomo-dlg.mihomo-confirm{width:100%!important}dialog.mihomo-dlg .grid-2-form,dialog.mihomo-dlg .sub-grid-2{grid-template-columns:1fr}dialog.mihomo-dlg .flex-2-form{flex-direction:column}dialog.mihomo-dlg .pick-list{grid-template-columns:1fr}}'
     ].join('\n');
     hd.head.appendChild(st);
@@ -256,7 +277,12 @@
     var wrap = docForSel.createElement('div');
     wrap.className = 'select-wrap zp-enhanced' + (sel.getAttribute('data-mini') === '1' && !inDialog ? ' mini-sel' : '');
     if (inDialog) {
-      wrap.style.cssText = 'width:100%!important;max-width:none!important;min-width:160px!important;position:relative';
+      if (sel.getAttribute('data-mini') === '1' && sel.style && sel.style.width) {
+        wrap.style.cssText = 'width:' + sel.style.width + '!important;max-width:100%!important;min-width:0!important;position:relative;flex:0 0 auto';
+        wrap.classList.add('mini-sel');
+      } else {
+        wrap.style.cssText = 'width:100%!important;max-width:none!important;min-width:160px!important;position:relative';
+      }
     } else if (sel.style && sel.style.width && sel.style.width !== 'auto') {
       wrap.style.width = sel.style.width;
     }

@@ -734,3 +734,65 @@ select.zp-native-hidden { display: none !important; }
 .gp-pick-card .pick-delay{flex-shrink:0;margin-left:auto;font-size:11.5px}
 .gp-pick-card .pick-delay .badge{font-size:11px;padding:1px 7px}
 .gp-pick-card.is-checked{background:var(--primary-soft,rgba(37,99,235,.08));outline:1px solid var(--primary,#2563eb)}
+
+
+/* ===== v1.4.6 UI polish: unified button height, edit/delete colors, spinner loading, sort bars ===== */
+.btn-spin { display: inline-block; vertical-align: -2px; margin-right: 5px; animation: mh-spin 0.8s linear infinite; flex-shrink: 0; }
+@keyframes mh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.btn.is-loading { pointer-events: none; opacity: 0.86; display: inline-flex !important; flex-direction: row !important; align-items: center; justify-content: center; gap: 5px; }
+.btn.is-loading .btn-spin { margin-right: 0; }
+.btn-load-txt { white-space: nowrap; }
+
+.btn.btn-edit-blue { background: rgba(22, 99, 237, 0.10) !important; color: #1d4ed8 !important; border-color: rgba(22, 99, 237, 0.24) !important; }
+.btn.btn-edit-blue:hover { background: rgba(22, 99, 237, 0.18) !important; border-color: rgba(22, 99, 237, 0.45) !important; }
+.btn.btn-del-red { background: rgba(220, 38, 38, 0.08) !important; color: #dc2626 !important; border-color: rgba(220, 38, 38, 0.22) !important; }
+.btn.btn-del-red:hover { background: rgba(220, 38, 38, 0.15) !important; border-color: rgba(220, 38, 38, 0.42) !important; }
+
+/* 代理分组页：所有按钮高度与该页下拉框触发器 (34px) 一致 */
+#tab-proxy .btn, #tab-proxy .btn.mini-btn { height: 34px !important; min-height: 34px !important; padding: 0 12px !important; font-size: 12.5px !important; display: inline-flex !important; flex-direction: row !important; align-items: center; justify-content: center; gap: 5px; border-radius: 10px !important; box-sizing: border-box; }
+#tab-proxy .select-trigger, #tab-proxy .g-sort-sel { height: 34px !important; min-height: 34px !important; }
+#tab-proxy .group-sort-bar { display: flex !important; flex-direction: row !important; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 18px !important; margin-bottom: 14px; }
+#tab-proxy .group-sort-bar .gsort-left { display: flex; flex-direction: row; align-items: center; gap: 10px; flex-wrap: wrap; }
+#tab-proxy .group-sort-bar .gsort-label { font-size: 13px; font-weight: 600; color: var(--text); }
+#tab-proxy .group-sort-bar .gsort-right { display: flex; align-items: center; }
+#tab-proxy .head-actions { align-items: center; }
+#tab-proxy .head-actions .select-wrap { margin: 0; }
+
+/* 代理节点页：批量栏、速度/带宽独立列、分组标签换行、收藏星标 */
+.batch-bar-left { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.pool-sel-badge { font-size: 12px; color: var(--primary-text); background: var(--primary-soft); border-radius: 99px; padding: 3px 10px; white-space: nowrap; font-weight: 550; }
+.pool-group-wrap { display: flex; flex-direction: row; flex-wrap: wrap; gap: 3px; max-width: 240px; align-items: flex-start; }
+.pool-group-tag { display: inline-flex !important; align-items: center; gap: 2px; margin: 1px 2px !important; max-width: 100%; }
+.pool-speed-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: nowrap; }
+.pool-speed-val { font-size: 12px; font-weight: 600; color: var(--primary-text); font-family: ui-monospace, SFMono-Regular, monospace; }
+.pool-speed-val.muted { color: var(--muted); font-weight: 400; }
+.pool-bench-link { border: 0; background: transparent; color: var(--muted); font-size: 11px; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.pool-bench-link:hover { color: var(--primary-text); }
+.fav-star-btn { font-size: 20px !important; line-height: 1; padding: 0 6px !important; min-height: 30px; display: inline-flex; align-items: center; justify-content: center; }
+.fav-inline-star { color: #d97706; margin-right: 1px; }
+.fav-top-btn { display: inline-flex; align-items: center; gap: 4px; }
+
+/* 内网共享页面样式 */
+.lanshare-hero-card { border: 1px solid var(--border); }
+.lanshare-hero-top { display: flex; flex-direction: row; justify-content: space-between; align-items: flex-start; gap: 18px; flex-wrap: wrap; }
+.lanshare-switch-box { display: inline-flex; flex-direction: row; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 99px; background: var(--field); border: 1px solid var(--border); cursor: pointer; user-select: none; flex-shrink: 0; }
+.lanshare-url-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+.lanshare-url-box { padding: 12px 14px; border-radius: 12px; background: var(--field); border: 1px solid var(--border); }
+.lanshare-url-label { font-size: 12px; color: var(--muted); margin-bottom: 8px; font-weight: 550; }
+.lanshare-url-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; }
+.lanshare-url-val { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.lanshare-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 14px; align-items: end; }
+.lanshare-auth-actions { padding-bottom: 1px; }
+.lanshare-guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.lanshare-guide-item { padding: 12px 14px; border-radius: 11px; background: var(--field); border: 1px solid var(--border); min-width: 0; }
+.lg-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
+.lg-desc { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 0; }
+.lanshare-pre { margin: 0; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; line-height: 1.5; color: var(--text); }
+@media (max-width: 900px) {
+  .lanshare-url-grid, .lanshare-guide-grid { grid-template-columns: 1fr; }
+  .lanshare-form-grid { grid-template-columns: 1fr 1fr; }
+}
+
+.m-table .badge, .m-table .src-pill, .table .badge { white-space: nowrap !important; }
+.ph-table-scroll th:nth-child(3), .ph-table-scroll td:nth-child(3) { white-space: nowrap; width: 15%; }
+#tab-proxy #btnGroupPageSortDelay { min-width: 156px; }

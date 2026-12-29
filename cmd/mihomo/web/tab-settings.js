@@ -102,7 +102,7 @@
       MH.sync();
     });
     loadCoreVersion();
-    if (MH.loadLanProxySettings) MH.loadLanProxySettings();
+
   }
 
   function saveCoreSettings(payload, okMsg) {

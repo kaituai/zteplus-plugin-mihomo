@@ -137,7 +137,7 @@
 
     $('btnBackupFlushFakeIP').onclick = function () {
       var btn = $('btnBackupFlushFakeIP');
-      btn.disabled = true; btn.textContent = '清理中…';
+      MH.setBtnLoading(btn, true, '清理中');
       MH.api('api/cache/fakeip/flush', { close_connections: false }).then(function (res) {
         MH.toast((res && res.message) || 'Fake-IP 缓存已清理', 'ok');
       }).catch(function (e) { MH.toast('清理失败：' + e.message, 'err'); })

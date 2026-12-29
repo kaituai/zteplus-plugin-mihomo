@@ -104,7 +104,7 @@
 
     var tb = $('btnTestNotify');
     if (tb) tb.onclick = function () {
-      tb.disabled = true; tb.textContent = '发送中…';
+      MH.setBtnLoading(tb, true, '发送中');
       MH.api('api/notify/test', {}).then(function (res) {
         MH.toast((res && res.message) || '测试通知已发送', 'ok');
       }).catch(function (e) {

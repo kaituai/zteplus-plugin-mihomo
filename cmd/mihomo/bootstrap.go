@@ -23,7 +23,7 @@ import (
 const (
 	pinnedBootstrapVersion = "v1.19.36"
 	// Updated per release so slim bootstrap fetches the matching lean build.
-	bootstrapCoreAssetURL  = "https://github.com/kaituai/zteplus-plugin-mihomo/releases/download/v1.4.5/mihomo-core-arm64-lean.gz"
+	bootstrapCoreAssetURL  = "https://github.com/kaituai/zteplus-plugin-mihomo/releases/download/v1.4.6/mihomo-core-arm64-lean.gz"
 	bootstrapCoreSHA256    = "bf41868f5013bd1f641ac916f692939eff363cfe8fa87da9d083e8de535ac019"
 	bootstrapELFSizeApprox = int64(36765820)
 	// Max ELF size accepted as a lightweight lean core (official stock ELF is 60.2 MiB / 63.1 MB decimal).

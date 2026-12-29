@@ -649,25 +649,42 @@ func (a *App) handleBenchmark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "测速已在进行中"})
 		return
 	}
-	var req struct{ Group string }
+	var req struct {
+		Group string   `json:"group"`
+		Names []string `json:"names"`
+	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	var explicitNames []string
+	for _, n := range req.Names {
+		n = strings.TrimSpace(n)
+		if n != "" {
+			explicitNames = append(explicitNames, n)
+		}
+	}
 	a.benchJob.Running = true
 	a.benchJob.Group = req.Group
-	a.benchJob.LastMsg = "正在筛选本组节点准备带宽测速…"
+	a.benchJob.LastMsg = "正在筛选节点准备带宽测速…"
 	a.benchJob.mu.Unlock()
 
-	go func(groupName string) {
+	go func(groupName string, fixedNames []string) {
 		defer func() {
 			a.benchJob.mu.Lock()
 			a.benchJob.Running = false
 			a.benchJob.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		defer cancel()
-		raw, err := a.client.ProxiesRaw(ctx)
 		var candidates []string
-		if err == nil {
-			candidates = extractConcreteProxyNamesForGroup(raw, groupName)
+		if len(fixedNames) > 0 {
+			candidates = fixedNames
+			if len(candidates) > 24 {
+				candidates = candidates[:24]
+			}
+		} else {
+			raw, err := a.client.ProxiesRaw(ctx)
+			if err == nil {
+				candidates = extractConcreteProxyNamesForGroup(raw, groupName)
+			}
 		}
 		if len(candidates) == 0 {
 			a.benchJob.mu.Lock()
@@ -703,8 +720,8 @@ func (a *App) handleBenchmark(w http.ResponseWriter, r *http.Request) {
 		}
 		a.benchJob.mu.Unlock()
 		a.persistBenchCache()
-	}(strings.TrimSpace(req.Group))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已开始对本组节点逐个实测下载带宽（独立测速通道，不影响当前出口）"})
+	}(strings.TrimSpace(req.Group), explicitNames)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已开始逐个实测节点下载带宽（独立测速通道，不影响当前出口）"})
 }
 
 func groupLabelOrAll(g string) string {

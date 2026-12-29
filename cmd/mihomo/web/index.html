@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=84">
+  <link rel="stylesheet" href="style.css?v=86">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=84" defer></script>
-  <script src="modal.js?v=84" defer></script>
-  <script src="tab-conns.js?v=84" defer></script>
-  <script src="tab-groups.js?v=84" defer></script>
-  <script src="tab-nodes.js?v=84" defer></script>
-  <script src="tab-rules.js?v=84" defer></script>
-  <script src="tab-alert.js?v=84" defer></script>
-  <script src="tab-settings.js?v=84" defer></script>
-  <script src="tab-backup.js?v=84" defer></script>
-  <script src="tab-tools.js?v=84" defer></script>
-  <script src="app.js?v=84" defer></script>
+  <script src="core.js?v=86" defer></script>
+  <script src="modal.js?v=86" defer></script>
+  <script src="tab-conns.js?v=86" defer></script>
+  <script src="tab-groups.js?v=86" defer></script>
+  <script src="tab-nodes.js?v=86" defer></script>
+  <script src="tab-rules.js?v=86" defer></script>
+  <script src="tab-alert.js?v=86" defer></script>
+  <script src="tab-settings.js?v=86" defer></script>
+  <script src="tab-backup.js?v=86" defer></script>
+  <script src="tab-tools.js?v=86" defer></script>
+  <script src="app.js?v=86" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -73,6 +73,7 @@
         <button type="button" data-tab="pool" aria-pressed="false">代理节点</button>
         <button type="button" data-tab="rules" aria-pressed="false">分流规则</button>
         <button type="button" data-tab="alert" aria-pressed="false">警告通知</button>
+        <button type="button" data-tab="lanshare" aria-pressed="false">内网共享</button>
         <button type="button" data-tab="corecfg" aria-pressed="false">内核设置</button>
         <button type="button" data-tab="backup" aria-pressed="false">配置备份</button>
       </div>
@@ -173,21 +174,20 @@
       </div>
 
       <div class="card group-sort-bar mb12">
-          <div class="row wrap" style="gap:8px;align-items:center">
-            <span class="sm" style="font-weight:600">分组节点排序</span>
-            <select id="groupNodesSortBy" data-mini="1" style="width:132px" title="统一设置下方所有分组卡片内节点成员的排列方式">
-              <option value="default">排序：默认</option>
-              <option value="delay">排序：延迟</option>
-              <option value="name">排序：名称</option>
-            </select>
-            <span class="mini-muted">各分组卡片右上角也可单独设置排序</span>
-          </div>
-          <div class="head-actions">
-            <button type="button" class="btn mini-btn" id="btnGroupPageSortDelay" title="对当前展示的分组逐个限并发测延迟，完成后按延迟从低到高排序显示">测延迟并按延迟排序</button>
-          </div>
+        <div class="gsort-left">
+          <span class="gsort-label">分组节点排序</span>
+          <select id="groupNodesSortBy" data-mini="1" style="width:132px">
+            <option value="default">默认顺序</option>
+            <option value="delay">按延迟排序</option>
+            <option value="name">按名称排序</option>
+          </select>
         </div>
+        <div class="gsort-right">
+          <button type="button" class="btn primary" id="btnGroupPageSortDelay">测延迟并按延迟排序</button>
+        </div>
+      </div>
 
-        <div id="groupList" class="stack">
+      <div id="groupList" class="stack">
         <div class="card"><div class="empty">正在加载代理分组与节点…</div></div>
       </div>
 
@@ -219,12 +219,12 @@
             <p class="muted sm" style="margin:4px 0 0">汇总订阅与手动节点，按来源或延迟筛选后批量编排进任意分组。</p>
           </div>
           <div class="head-actions">
-            <button type="button" class="btn" id="btnOpenSubList">订阅源<span class="count-pill" id="subCountPill">0</span></button>
-            <button type="button" class="btn" id="btnOpenManualList">手动节点<span class="count-pill" id="manualCountPill">0</span></button>
-            <button type="button" class="btn" id="btnRefreshAllSubs" title="拉取并万能解析所有启用中的订阅源">更新订阅</button>
-            <button type="button" class="btn" id="btnPoolDelayAll" title="对当前筛选结果限并发测速（最多 6 并发，保护路由器内存），测完自动按延迟从低到高排序">全池测速</button>
-            <button type="button" class="btn" id="btnFavDelay" title="只对已收藏 ★ 节点进行限并发测速">收藏测速</button>
-            <button type="button" class="btn" id="btnPoolHealth" title="检测重复冗余节点与连续超时失效节点，支持一键清理">节点体检</button>
+            <button type="button" class="btn" id="btnOpenManualList">手动节点 <span class="count-pill" id="manualCountPill">0</span></button>
+            <button type="button" class="btn" id="btnOpenSubList">订阅源 <span class="count-pill" id="subCountPill">0</span></button>
+            <button type="button" class="btn fav-top-btn" id="btnOpenFavList" title="查看收藏节点列表，支持测速、测带宽、测落地与移除收藏"><span class="fav-inline-star">★</span> 收藏节点 <span class="count-pill" id="favCountPill">0</span></button>
+            <button type="button" class="btn" id="btnRefreshAllSubs" title="拉取并解析所有启用中的订阅源">更新订阅</button>
+            <button type="button" class="btn" id="btnPoolDelayAll" title="对当前筛选结果限并发测速（最多 6 并发），测完自动按延迟排序">全池测速</button>
+            <button type="button" class="btn" id="btnPoolHealth" title="检查重复冗余与超时失效节点，生成体检报告">节点体检</button>
             <button type="button" class="btn ghost" id="btnReloadPool">刷新</button>
           </div>
         </div>
@@ -246,16 +246,17 @@
         </div>
 
         <div class="inset batch-bar mb12">
-          <label class="row" style="gap:8px;margin:0;cursor:pointer;flex-shrink:0">
-            <input type="checkbox" class="toggle" id="poolCheckAll">
-            <span class="sm muted col-nowrap" id="poolSelectedCount">已选 0 条</span>
-          </label>
+          <div class="batch-bar-left">
+            <button type="button" class="btn" id="btnPoolSelectAll" title="勾选当前筛选出的全部节点">全选</button>
+            <button type="button" class="btn" id="btnPoolInvertSel" title="反转当前筛选列表中的勾选状态">反选</button>
+            <span class="pool-sel-badge" id="poolSelectedCount">已选 0 条</span>
+          </div>
           <div class="batch-bar-right">
             <select id="poolBatchGroup" data-mini="1" style="width:136px"></select>
             <input id="poolBatchNewGroup" placeholder="或新分组名" maxlength="32">
             <button type="button" class="btn primary" id="btnPoolBatchAdd">加入分组</button>
             <button type="button" class="btn" id="btnPoolBatchRemove">移出分组</button>
-            <button type="button" class="btn" id="btnPoolBatchFav" title="将勾选的节点全部加入收藏 ★">收藏勾选</button>
+            <button type="button" class="btn" id="btnPoolBatchFav" title="将勾选的节点全部加入收藏">收藏勾选</button>
           </div>
         </div>
 
@@ -263,16 +264,18 @@
           <table class="table">
             <thead>
               <tr>
-                <th style="width:32px"></th>
-                <th style="width:38px;text-align:center">★</th><th>节点名称 / 地址</th>
+                <th style="width:34px"></th>
+                <th style="width:38px;text-align:center">★</th>
+                <th>节点名称 / 地址</th>
                 <th class="col-nowrap">协议 / 标签</th>
                 <th class="col-nowrap">延迟</th>
-                <th>已加入分组（点 × 移出）</th>
+                <th class="col-nowrap">速度 / 带宽</th>
+                <th class="pool-groups-col">已加入分组</th>
                 <th class="col-nowrap">操作</th>
               </tr>
             </thead>
             <tbody id="poolTableBody">
-              <tr><td colspan="6" class="empty">加载中…</td></tr>
+              <tr><td colspan="8" class="empty">加载中…</td></tr>
             </tbody>
           </table>
         </div>
@@ -483,7 +486,83 @@
     </section>
 
     <!-- 6. 内核设置（网络接管诊断 + 共享代理 + 分流识别参数 + 内核热升级） -->
-    <section id="tab-corecfg" class="stack" style="display:none">
+        <section id="tab-lanshare" class="stack" style="display:none">
+      <div class="card lanshare-hero-card">
+        <div class="lanshare-hero-top">
+          <div>
+            <div class="row" style="gap:10px;align-items:center">
+              <h2 class="m0">内网共享代理</h2>
+              <span id="lanProxyStatusBadge" class="badge muted">默认关闭</span>
+            </div>
+            <p class="muted sm" style="margin:6px 0 0">供局域网内的电脑终端、手机、电视或游戏设备手动填写 HTTP / SOCKS5 代理使用，仅监听路由器内网地址，绝不向公网开放。</p>
+          </div>
+          <label class="lanshare-switch-box">
+            <span id="lanProxySwitchLabel" class="sm" style="font-weight:600">开启共享</span>
+            <input type="checkbox" class="toggle" id="swLanProxy" title="开启或关闭内网共享代理">
+          </label>
+        </div>
+
+        <div class="lanshare-url-grid mt14">
+          <div class="lanshare-url-box">
+            <div class="lanshare-url-label">HTTP 代理地址</div>
+            <div class="lanshare-url-row">
+              <code class="lanshare-url-val" id="lanProxyUrlText">http://10.10.0.1:7890</code>
+              <button type="button" class="btn" id="btnCopyLanUrl">复制地址</button>
+            </div>
+          </div>
+          <div class="lanshare-url-box">
+            <div class="lanshare-url-label">SOCKS5 代理地址</div>
+            <div class="lanshare-url-row">
+              <code class="lanshare-url-val" id="lanProxySocksText">socks5://10.10.0.1:7890</code>
+              <button type="button" class="btn" id="btnCopyLanSocks">复制地址</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head" style="margin-bottom:14px">
+          <div>
+            <h3 class="m0">连接参数与访问认证</h3>
+            <p class="muted sm" style="margin:4px 0 0">修改端口或认证信息后点击保存立即生效，无需重启插件。</p>
+          </div>
+        </div>
+        <div class="lanshare-form-grid">
+          <label class="fld m0">监听端口
+            <input id="inpLanProxyPort" type="number" min="1024" max="65535" value="7890" class="mono">
+          </label>
+          <label class="fld m0">认证用户名（可选，留空免密）
+            <input id="inpLanProxyUser" placeholder="留空则不需要账号密码" autocomplete="off">
+          </label>
+          <label class="fld m0">访问密码（可选）
+            <input id="inpLanProxyPass" type="password" placeholder="留空则不设置密码" autocomplete="new-password">
+          </label>
+          <div class="lanshare-auth-actions">
+            <button type="button" class="btn" id="btnClearLanAuth" title="清除已保存的账号密码">清除认证</button>
+          </div>
+        </div>
+        <div class="actions between wrap mt14" style="gap:10px">
+          <span class="muted sm">提示：若设置了用户名，请同时填写密码以启用访问认证。</span>
+          <button type="button" class="btn primary" id="btnSaveLanProxy">保存共享设置</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 class="m0" style="margin-bottom:10px">客户端快速配置示例</h3>
+        <div class="lanshare-guide-grid">
+          <div class="lanshare-guide-item">
+            <div class="lg-title">电脑系统 / 手机 Wi-Fi 手动代理</div>
+            <p class="lg-desc">代理服务器填路由器内网 IP，端口填上方监听端口；若开启了账号密码认证，同步填写即可。</p>
+          </div>
+          <div class="lanshare-guide-item">
+            <div class="lg-title">命令行终端 / Docker / 软件包管理器</div>
+            <pre class="mono lanshare-pre" id="lanProxyExamples"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+<section id="tab-corecfg" class="stack" style="display:none">
 
       <!-- 运行与接管状态 -->
       <div class="card">
@@ -519,43 +598,7 @@
       </div>
 
       <!-- 局域网显式共享代理端口（默认关闭，仅绑定 LAN IP） -->
-      <div class="card">
-        <div class="card-head" style="margin-bottom:12px">
-          <div>
-            <div class="row wrap" style="gap:8px">
-              <h3 class="m0">局域网共享代理端口（HTTP / SOCKS5）</h3>
-              <span id="lanProxyStatusBadge" class="badge muted">默认关闭</span>
-            </div>
-            <p class="muted sm" style="margin:4px 0 0">开启后供电脑终端（git / npm / Docker）、电视或游戏设备手动填写代理使用；<b>仅监听路由器内网 IP</b>，并受防火墙 <code>ZTEPLUS_PLUG_MIHOMO_MIX</code> 保护，绝不向公网开放。</p>
-          </div>
-          <input type="checkbox" class="toggle" id="swLanProxy" title="开启/关闭局域网共享代理">
-        </div>
-        <div class="inset" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
-          <div class="grid-2-form" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
-            <label class="fld" style="margin:0">监听端口（默认 7890）
-              <input id="inpLanProxyPort" type="number" min="1024" max="65535" value="7890" class="mono">
-            </label>
-            <label class="fld" style="margin:0">认证用户名（可选，留空免密）
-              <input id="inpLanProxyUser" placeholder="留空则不需要账号密码" autocomplete="off">
-            </label>
-          </div>
-          <div class="row wrap" style="gap:8px">
-            <label style="font-size:12.5px;white-space:nowrap">访问密码（可选）</label>
-            <input id="inpLanProxyPass" type="password" placeholder="留空则不设置密码" autocomplete="new-password" style="flex:1 1 180px;min-width:160px">
-            <button type="button" class="btn ghost mini-btn" id="btnClearLanAuth" title="清除已保存的账号密码">清除认证</button>
-          </div>
-          <div class="row wrap between" style="gap:8px">
-            <span class="sm muted">代理地址：<b class="mono" id="lanProxyUrlText">http://10.10.0.1:7890</b></span>
-            <div class="row-actions">
-              <button type="button" class="btn ghost mini-btn" id="btnCopyLanUrl">复制地址</button>
-              <button type="button" class="btn primary mini-btn" id="btnSaveLanProxy">保存共享代理设置</button>
-            </div>
-          </div>
-          <pre class="mini-muted mono" id="lanProxyExamples" style="margin:0;white-space:pre-wrap;word-break:break-all;background:var(--field);padding:8px 10px;border-radius:8px"></pre>
-        </div>
-      </div>
-
-      <!-- 协议识别与测速参数 -->
+            <!-- 协议识别与测速参数 -->
       <div class="card">
         <div class="card-head" style="margin-bottom:12px">
           <div>
@@ -1123,53 +1166,124 @@
   <!-- 13. 节点体检弹窗 -->
   <div id="src-poolHealthModal" style="display:none">
     <div>
-      <div class="row wrap between mb12" style="gap:10px">
-        <div class="row wrap" style="gap:10px">
-          <span class="badge amber">重复冗余：<b id="phStatDup">0 条</b></span>
-          <span class="badge red">超时节点：<b id="phStatDead">未测</b></span>
+      <div id="phIntroPanel" class="ph-intro-panel">
+        <div class="ph-intro-icon">🩺</div>
+        <h3 class="ph-intro-title">一键体检全部节点线路</h3>
+        <p class="ph-intro-desc">自动检测重复冗余节点、连接超时失效节点，并统计延迟分布与可用率。体检过程采用限并发测速，不影响局域网正常上网。</p>
+        <div class="ph-intro-actions">
+          <button type="button" class="btn primary ph-run-btn" id="btnRunPoolHealth">开始全池体检</button>
         </div>
-        <div class="row-actions">
-          <button type="button" class="btn primary mini-btn" id="btnRunPoolHealth">开始全池体检（含延迟）</button>
+        <p class="mini-muted" id="phSummaryText" style="margin-top:10px"></p>
+      </div>
+
+      <div id="phReportPanel" style="display:none">
+        <div class="ph-report-head mb12">
+          <div>
+            <div class="row" style="gap:8px;align-items:center">
+              <strong style="font-size:14.5px">节点体检报告</strong>
+              <span class="badge blue" id="phAtBadge">-</span>
+            </div>
+            <p class="mini-muted" id="phSummaryText2" style="margin:4px 0 0"></p>
+          </div>
+          <div class="row wrap" style="gap:8px">
+            <button type="button" class="btn mini-btn" id="btnDownloadHealthReport" title="下载完整的 Markdown 格式体检报告文件">下载体检报告</button>
+            <button type="button" class="btn primary mini-btn ph-run-btn2" id="btnRunPoolHealthAgain">重新体检</button>
+          </div>
+        </div>
+
+        <div class="metrics-4 ph-metrics mb12">
+          <div class="metric"><small>线路总数</small><strong id="phStatTotal">0</strong></div>
+          <div class="metric"><small>重复冗余</small><strong id="phStatDup" style="color:var(--amber,#d97706)">0</strong></div>
+          <div class="metric"><small>超时失效</small><strong id="phStatDead" style="color:var(--red,#dc2626)">0</strong></div>
+          <div class="metric"><small>延迟中位数</small><strong id="phStatMedian">-</strong></div>
+        </div>
+
+        <div class="ph-toolbar mb12">
+          <div id="phFilterTabs" class="tabs">
+            <button type="button" data-phf="flagged" aria-pressed="true">推荐关注</button>
+            <button type="button" data-phf="dup" aria-pressed="false">仅看重复</button>
+            <button type="button" data-phf="dead" aria-pressed="false">仅看超时</button>
+            <button type="button" data-phf="all" aria-pressed="false">全部线路</button>
+          </div>
+          <div class="ph-toolbar-right">
+            <select id="phSortBy" data-mini="1" style="width:122px">
+              <option value="default">默认顺序</option>
+              <option value="delay">按延迟排序</option>
+              <option value="name">按名称排序</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="ph-table-area">
+          <div id="phEmptyBox" class="ph-empty-box" style="display:none">当前筛选下没有需要关注的问题节点（或列表为空）</div>
+          <div class="m-table-wrap ph-table-scroll" id="phTableWrap" style="max-height:310px;overflow-y:auto">
+            <table class="m-table" style="table-layout:fixed;width:100%">
+              <thead>
+                <tr>
+                  <th style="width:34px"></th>
+                  <th style="width:38%">节点名称 / 地址</th>
+                  <th style="width:15%">来源</th>
+                  <th style="width:14%">延迟</th>
+                  <th style="width:27%">已加入分组</th>
+                </tr>
+              </thead>
+              <tbody id="phTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <label class="row" style="gap:8px;margin-top:12px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="phDeleteManual" style="width:15px;height:15px">
+          <span>清理时彻底删除手动节点（不勾选则仅从各分组移出引用）</span>
+        </label>
+
+        <div class="actions between mt12 wrap" style="gap:8px">
+          <div class="row wrap" style="gap:8px">
+            <button type="button" class="btn mini-btn" id="phCleanDups" disabled>清理重复节点</button>
+            <button type="button" class="btn mini-btn" id="phCleanDead" disabled>清理超时节点</button>
+            <button type="button" class="btn ghost mini-btn" id="phCleanSelected">清理勾选</button>
+          </div>
+          <button type="button" class="btn" data-dlg-cancel>关闭</button>
         </div>
       </div>
-      <p class="mini-muted" id="phSummaryText" style="margin:0 0 10px">正在读取体检数据…</p>
+    </div>
+  </div>
 
-      <div id="phFilterTabs" class="tabs mb12" style="margin-bottom:10px">
-        <button type="button" data-phf="flagged" aria-pressed="true">问题与推荐关注</button>
-        <button type="button" data-phf="dup" aria-pressed="false">仅看重复</button>
-        <button type="button" data-phf="dead" aria-pressed="false">仅看超时</button>
-        <button type="button" data-phf="all" aria-pressed="false">全部线路</button>
+  <div id="src-favListModal" style="display:none">
+    <div>
+      <div class="row wrap between mb12" style="gap:10px;align-items:center">
+        <span class="sm" style="font-weight:600">已收藏 <span id="favModalCount" style="color:var(--primary-text)">0</span> 个节点</span>
+        <div class="row wrap" style="gap:8px">
+          <button type="button" class="btn mini-btn" id="btnFavModalDelay">测延迟</button>
+          <button type="button" class="btn mini-btn" id="btnFavModalBench">测带宽</button>
+          <button type="button" class="btn mini-btn" id="btnFavModalExit">测落地</button>
+          <button type="button" class="btn ghost mini-btn" id="btnFavModalClear">清空收藏</button>
+        </div>
       </div>
-        <div class="row" style="margin-bottom:10px;align-items:center;gap:6px"><select id="phSortBy" data-mini="1" style="width:126px"><option value="default">排序：默认</option><option value="delay">排序：延迟</option><option value="name">排序：名称</option></select></div>
-
-      <div class="m-table-wrap" style="max-height:360px;overflow-y:auto">
-        <table class="m-table">
+      <div class="row wrap mb12" style="gap:8px;align-items:center">
+        <input id="favModalSearch" class="grow" placeholder="搜索收藏节点名称、地址或协议">
+        <select id="favModalSortBy" data-mini="1" style="width:122px">
+          <option value="default">默认顺序</option>
+          <option value="delay">按延迟排序</option>
+          <option value="name">按名称排序</option>
+        </select>
+      </div>
+      <div class="m-table-wrap" style="max-height:380px;overflow-y:auto">
+        <table class="m-table" style="table-layout:fixed;width:100%">
           <thead>
             <tr>
-              <th style="width:34px"></th>
-              <th>节点名称 / 地址</th>
-              <th class="col-nowrap">来源</th>
-              <th class="col-nowrap">延迟</th>
-              <th>已加入分组</th>
+              <th style="width:34%">节点名称 / 地址</th>
+              <th style="width:14%">延迟</th>
+              <th style="width:20%">速度 / 带宽</th>
+              <th style="width:20%">落地归属</th>
+              <th style="width:12%">操作</th>
             </tr>
           </thead>
-          <tbody id="phTableBody">
-            <tr><td colspan="5" class="empty">加载中…</td></tr>
-          </tbody>
+          <tbody id="favModalBody"></tbody>
         </table>
       </div>
-
-      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:12.5px;color:var(--text);cursor:pointer">
-        <input type="checkbox" id="phDeleteManual" style="width:15px;height:15px">
-        <span>清理时也彻底删除手动节点（不勾选则只从各分组移出引用）</span>
-      </label>
-
       <div class="actions between mt12">
-        <div class="row wrap" style="gap:8px">
-          <button type="button" class="btn mini-btn" id="phCleanDups" disabled>一键清理重复副本</button>
-          <button type="button" class="btn mini-btn" id="phCleanDead" disabled>一键清理超时节点</button>
-          <button type="button" class="btn ghost mini-btn" id="phCleanSelected">清理勾选</button>
-        </div>
+        <span class="mini-muted" id="favModalHint">可批量测试收藏节点延迟、下载带宽与真实落地归属。</span>
         <button type="button" class="btn" data-dlg-cancel>关闭</button>
       </div>
     </div>

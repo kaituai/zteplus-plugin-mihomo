@@ -85,7 +85,8 @@
     pool: '管理多格式订阅源与全协议手动节点',
     rules: '自定义置顶 · 支持设备/场景/MRS',
     alert: '告警开关 · 推送通道 · 异常线索',
-    corecfg: '接管诊断 · 共享代理 · 内核热升级',
+    lanshare: '局域网 HTTP / SOCKS5 共享代理 · 一键配置',
+    corecfg: '接管诊断 · 内核参数与热升级',
     backup: '导出导入 · 迁移与排错'
   };
 
@@ -105,6 +106,8 @@
       MH.ensureGroupNames().then(MH.loadRules);
     } else if (state.currentTab === 'alert') {
       if (MH.loadAlertTab) MH.loadAlertTab();
+    } else if (state.currentTab === 'lanshare') {
+      if (MH.loadLanProxySettings) MH.loadLanProxySettings();
     } else if (state.currentTab === 'corecfg') {
       MH.loadSettingsTab();
     } else if (state.currentTab === 'backup') {

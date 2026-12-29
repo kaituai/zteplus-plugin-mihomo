@@ -39,14 +39,14 @@
       if (sip) ips[sip] = (ips[sip] || 0) + 1;
     });
     var cur = sel.value || 'all';
-    var html = '<option value="all">全部设备 (' + Object.keys(ips).length + ')</option>';
+    var html = '<option value="all">全部设备</option>';
     Object.keys(ips).sort(function (a, b) {
       var na = (state.deviceMap[a] && state.deviceMap[a].name) || a;
       var nb = (state.deviceMap[b] && state.deviceMap[b].name) || b;
       return na.localeCompare(nb);
     }).forEach(function (ip) {
       var name = (state.deviceMap[ip] && state.deviceMap[ip].name) || ip;
-      html += '<option value="' + esc(ip) + '">' + esc(name) + ' (' + ips[ip] + ')</option>';
+      html += '<option value="' + esc(ip) + '">' + esc(name) + '</option>';
     });
     sel.innerHTML = html;
     sel.value = (cur === 'all' || ips[cur]) ? cur : 'all';
@@ -475,7 +475,7 @@
       if ((qt === 'ipc' || qt === 'src-ipc') && val.indexOf('/') < 0) val += '/32';
       var closeMatch = !!($('qrCloseConn') && $('qrCloseConn').checked);
       var btn = $('btnConfirmQuickRule');
-      btn.disabled = true; btn.textContent = '正在加入…';
+      MH.setBtnLoading(btn, true, '正在加入');
       MH.api('api/rules/add', {
         type: qt,
         value: val,
