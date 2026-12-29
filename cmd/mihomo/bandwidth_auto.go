@@ -218,49 +218,64 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool, 
 		}
 
 		if shouldSwitch {
+			a.mu.Lock()
+			for i := range a.settings.Groups {
+				if a.settings.Groups[i].Name == g.Name {
+					rest := removeStr(a.settings.Groups[i].Proxies, bestNode)
+					if force {
+						var concreteOnly []string
+						for _, m := range rest {
+							isGrp := false
+							for _, og := range a.settings.Groups {
+								if og.Name == m {
+									isGrp = true
+									break
+								}
+							}
+							if !isGrp {
+								concreteOnly = append(concreteOnly, m)
+							}
+						}
+						rest = concreteOnly
+					}
+					a.settings.Groups[i].Proxies = append([]string{bestNode}, rest...)
+				}
+			}
+			a.mu.Unlock()
+			a.saveCurrentSettings()
+
+			appCtx, appCancel := context.WithTimeout(ctx, 15*time.Second)
+			appErr := a.applyEngine(appCtx)
+			appCancel()
+
 			selCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			err := a.client.SelectProxy(selCtx, g.Name, bestNode)
 			cancel()
 			if err == nil {
-				log.Printf("[bw-auto] group %s switched from %s to %s: %s", g.Name, cur, bestNode, reason)
-				a.bwAutoJob.mu.Lock()
-				a.bwAutoJob.lastSwitch[g.Name] = time.Now()
-				a.bwAutoJob.Message = reason
-				a.bwAutoJob.mu.Unlock()
-
 				a.mu.Lock()
 				for i := range a.settings.Groups {
 					if a.settings.Groups[i].Name == g.Name {
-						// Put bestNode first and remove old nested AUTO-DELAY front position only when locking explicitly.
-						rest := removeStr(a.settings.Groups[i].Proxies, bestNode)
-						if force {
-							// Remove nested groups when manually locking so PROXY stays pinned to concrete node.
-							var filtered []string
-							for _, m := range rest {
-								isGrp := false
-								for _, og := range a.settings.Groups {
-									if og.Name == m {
-										isGrp = true
-										break
-									}
-								}
-								if !isGrp {
-									filtered = append(filtered, m)
-								}
-							}
-							rest = filtered
-						}
-						a.settings.Groups[i].Proxies = append([]string{bestNode}, rest...)
+						a.settings.Groups[i].Proxies = append([]string{bestNode}, removeStr(a.settings.Groups[i].Proxies, bestNode)...)
 					}
 				}
 				snap := a.settings
 				a.mu.Unlock()
 				_ = config.SaveUser(a.dataDir, snap)
-				_ = a.writeConfigFileOnly()
-			} else {
-				reason = "切换失败：" + err.Error()
+				_, _, _ = a.writeConfigFile()
+
+				log.Printf("[bw-auto] group %s switched from %s to %s: %s", g.Name, cur, bestNode, reason)
 				a.bwAutoJob.mu.Lock()
+				a.bwAutoJob.lastSwitch[g.Name] = time.Now()
 				a.bwAutoJob.Message = reason
+				a.bwAutoJob.mu.Unlock()
+			} else {
+				msg := "切换失败：" + err.Error()
+				if appErr != nil {
+					msg = "热重载失败：" + appErr.Error()
+				}
+				log.Printf("[bw-auto] switch failed for %s -> %s: %s", g.Name, bestNode, msg)
+				a.bwAutoJob.mu.Lock()
+				a.bwAutoJob.Message = msg
 				a.bwAutoJob.mu.Unlock()
 			}
 		} else if reason != "" {
