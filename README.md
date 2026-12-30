@@ -49,6 +49,18 @@ python3 tools/pack_rpkg.py --out dist/mihomo-arm64.rpkg
 python3 tools/pack_rpkg.py --slim --out dist/mihomo-arm64-slim.rpkg
 ```
 
+## 界面预览
+
+![P1](docs/screenshots/p1.png)
+
+![P2](docs/screenshots/p2.png)
+
+![P3](docs/screenshots/p3.png)
+
+![P4](docs/screenshots/p4.png)
+
+![P5](docs/screenshots/p5.png)
+
 ## 开源许可
 
 - 本项目代码基于 GPL-3.0（见 `LICENSE`）。
