@@ -3,9 +3,15 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 func TestLogBufferParsingAndFilter(t *testing.T) {
@@ -91,6 +97,133 @@ func TestBuildCoreDownloadSourcesAndPayloadVerify(t *testing.T) {
 	}
 	if _, err := os.Stat(dstBad); !os.IsNotExist(err) {
 		t.Fatalf("rejected upload must not leave destination file")
+	}
+}
+
+func TestNodeIdentityFingerprintHashed(t *testing.T) {
+	secret := "super-secret-uuid-1234"
+	p1 := map[string]any{
+		"type":   "vless",
+		"server": "Example.COM",
+		"port":   443,
+		"uuid":   secret,
+	}
+	p2 := map[string]any{
+		"type":   "VLESS",
+		"server": "example.com",
+		"port":   "443",
+		"uuid":   secret,
+	}
+	p3 := map[string]any{
+		"type":   "vless",
+		"server": "example.com",
+		"port":   443,
+		"uuid":   "other-uuid",
+	}
+
+	fp1 := nodeIdentityFingerprint(p1)
+	fp2 := nodeIdentityFingerprint(p2)
+	fp3 := nodeIdentityFingerprint(p3)
+
+	if len(fp1) != 16 {
+		t.Fatalf("expected 16-char hex digest, got %q", fp1)
+	}
+	if strings.Contains(fp1, secret) || strings.Contains(fp1, "example.com") {
+		t.Fatalf("fingerprint must not expose plaintext credentials or host: %q", fp1)
+	}
+	if fp1 != fp2 {
+		t.Fatalf("equivalent nodes must produce identical fingerprint: %q vs %q", fp1, fp2)
+	}
+	if fp1 == fp3 {
+		t.Fatalf("different credentials must produce different fingerprints")
+	}
+}
+
+func TestWriteConfigFileSkipsRedundantReadySubProxies(t *testing.T) {
+	dir := t.TempDir()
+	provDir := filepath.Join(dir, "core-data", "providers")
+	if err := os.MkdirAll(provDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub1 := "proxies:\n  - {name: HK-1, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: a}\n  - {name: Shared, type: ss, server: 2.2.2.2, port: 443, cipher: aes-128-gcm, password: b}\n"
+	sub2 := "proxies:\n  - {name: Shared, type: ss, server: 3.3.3.3, port: 443, cipher: aes-128-gcm, password: c}\n"
+	if err := os.WriteFile(filepath.Join(provDir, "sub1.yaml"), []byte(sub1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(provDir, "sub2.yaml"), []byte(sub2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := config.Default()
+	s.SubProviders = []config.SubProvider{
+		{ID: "sub1", Name: "SubA", URL: "https://example.com/1", Enabled: true},
+		{ID: "sub2", Name: "SubB", URL: "https://example.com/2", Enabled: true},
+	}
+	a := &App{
+		runDir:   dir,
+		dataDir:  dir,
+		settings: s,
+		httpPort: DefaultHTTPPort,
+		redirPort: DefaultRedirPort,
+		dnsPort:  DefaultDNSPort,
+		ctlPort:  DefaultControllerPort,
+		secret:   "test",
+	}
+
+	raw, _, err := a.writeConfigFile()
+	if err != nil {
+		t.Fatalf("writeConfigFile failed: %v", err)
+	}
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal generated config.yaml: %v", err)
+	}
+	topNames := map[string]bool{}
+	for _, p := range doc.Proxies {
+		topNames[p["name"].(string)] = true
+	}
+	if topNames["HK-1"] {
+		t.Fatalf("non-colliding ready file-provider node HK-1 should not be duplicated in top-level proxies")
+	}
+	if !topNames["Shared · SubA"] || !topNames["Shared · SubB"] {
+		t.Fatalf("collision-renamed nodes must be present in top-level proxies, got: %v", topNames)
+	}
+}
+
+func TestStaticAssetETagNotModified(t *testing.T) {
+	a := &App{}
+	h := a.routes()
+
+	req1 := httptest.NewRequest(http.MethodGet, "/core.js", nil)
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /core.js, got %d", rec1.Code)
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header on static asset")
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/core.js", nil)
+	req2.Header.Set("If-None-Match", etag)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 for matching ETag, got %d", rec2.Code)
+	}
+}
+
+func TestDecodeJSONLimit(t *testing.T) {
+	big := `{"mode":"` + strings.Repeat("a", 128) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/mode", strings.NewReader(big))
+	var out struct {
+		Mode string `json:"mode"`
+	}
+	if err := decodeJSON(req, 32, &out); err == nil {
+		t.Fatalf("expected error when JSON body exceeds maxBytes")
 	}
 }
 

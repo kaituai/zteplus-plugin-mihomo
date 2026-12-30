@@ -14,11 +14,10 @@ import (
 	"time"
 
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
-	"github.com/kaituai/zteplus-plugin-mihomo/internal/engine"
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/rules"
 )
 
-const buildID = "1.4.8-r84"
+var buildID = "1.4.8-r84"
 
 // ---- Chain Proxies (dialer-proxy virtual nodes) ----
 
@@ -179,7 +178,7 @@ func (a *App) handleChainProxiesDelete(w http.ResponseWriter, r *http.Request) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 	req.ID = strings.TrimSpace(req.ID)
 	req.Name = strings.TrimSpace(req.Name)
 	if req.ID == "" && req.Name == "" {
@@ -264,7 +263,9 @@ func nodeIdentityFingerprint(p map[string]any) string {
 			id += k + "=" + strings.TrimSpace(fmt.Sprint(v)) + ";"
 		}
 	}
-	return typ + "|" + server + ":" + port + "|" + id
+	raw := typ + "|" + server + ":" + port + "|" + id
+	// Return a truncated SHA-256 hex digest so duplicate detection remains exact without exposing credentials.
+	return sha256HexBytes([]byte(raw))[:16]
 }
 
 func (a *App) handlePoolHealth(w http.ResponseWriter, r *http.Request) {
@@ -299,46 +300,9 @@ func (a *App) computePoolHealthEntries(testDelays bool) []poolHealthEntry {
 		a.mu.RLock()
 		testURL := a.settings.DelayTestURL
 		a.mu.RUnlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), delayTimeoutBudget(len(testNames), 5000))
 		defer cancel()
-		// Direct bounded probes only — do NOT also fire mihomo's unbounded /group/BENCH-SPEED/delay call
-		// (that endpoint spawns unthrottled goroutines for every node in the pool).
-		res := map[string]int{}
-		_ = engine.GroupSpeedBench
-		// Also directly probe listed names (covers pool nodes even if BENCH-SPEED omitted any).
-		const workers = 6
-		jobs := make(chan string)
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		var resMu sync.Mutex
-		for w := 0; w < workers; w++ {
-			go func() {
-				defer wg.Done()
-				for name := range jobs {
-					select {
-					case globalDelaySem <- struct{}{}:
-					case <-ctx.Done():
-						continue
-					}
-					pctx, pcancel := context.WithTimeout(ctx, 8*time.Second)
-					d, err := a.client.ProxyDelay(pctx, name, testURL, 5000)
-					pcancel()
-					<-globalDelaySem
-					resMu.Lock()
-					if err != nil {
-						res[name] = 0
-					} else {
-						res[name] = d
-					}
-					resMu.Unlock()
-				}
-			}()
-		}
-		for _, n := range testNames {
-			jobs <- n
-		}
-		close(jobs)
-		wg.Wait()
+		res := a.probeDelaysBounded(ctx, testNames, testURL, 5000)
 
 		for i := range out {
 			out[i].Tested = true

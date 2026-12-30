@@ -218,13 +218,14 @@ def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = N
                 data = data.replace(b"\r\n", b"\n")
             stage[rel] = data
 
-    print("[pack] cross-compiling companion (linux/arm64, CGO_ENABLED=0)...")
+    build_id = f"{manifest.get('version', 'dev')}-r{manifest.get('revision', 0)}"
+    print(f"[pack] cross-compiling companion (linux/arm64, CGO_ENABLED=0, buildID={build_id})...")
     env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64", GOTELEMETRY="off")
     (ROOT / "build").mkdir(exist_ok=True)
     subprocess.check_call(
         [
             "go", "build", "-trimpath", "-buildvcs=false",
-            "-ldflags=-s -w", "-o", str(ROOT / "build" / "companion-arm64"), "./cmd/mihomo",
+            f"-ldflags=-s -w -X main.buildID={build_id}", "-o", str(ROOT / "build" / "companion-arm64"), "./cmd/mihomo",
         ],
         cwd=str(ROOT), env=env,
     )

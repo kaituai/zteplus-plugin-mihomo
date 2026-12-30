@@ -150,9 +150,6 @@ func (a *App) boundedGroupDelay(ctx context.Context, group, testURL string, time
 	}
 	gp, ok := doc.Proxies[group]
 	if !ok {
-		if p, single := doc.Proxies[group]; single && isConcreteDelayType(p.Type) {
-			return a.probeDelaysBounded(ctx, []string{group}, testURL, timeoutMs), nil
-		}
 		return map[string]int{}, nil
 	}
 	seen := map[string]bool{}

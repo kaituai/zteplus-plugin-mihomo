@@ -71,8 +71,9 @@ type App struct {
 	subRefreshMu  sync.Mutex
 	plannedReload atomic.Bool
 
-	client      *engine.Client
-	fw          *firewall.Manager
+	client       *engine.Client
+	streamClient *http.Client
+	fw           *firewall.Manager
 	notify      *Notifier
 	logBuf      *LogBuffer
 	connRates   *rateTracker
@@ -144,6 +145,14 @@ func runMainApp() {
 		mihomoPath:     corePath,
 	}
 	a.client = engine.NewClient(a.ctlPort, a.secret)
+	a.streamClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy:               nil,
+			MaxIdleConns:        8,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     60 * time.Second,
+		},
+	}
 	a.fw = &firewall.Manager{LanIface: a.lanBridge, RedirPort: a.redirPort}
 	a.notify = NewNotifier()
 	a.logBuf = NewLogBuffer(400)
@@ -197,10 +206,6 @@ func runMainApp() {
 			a.standby = startStandbyListeners(a.redirPort, a.dnsPort, a.lanIP)
 		}
 		a.standbyMu.Unlock()
-		go func() {
-			<-ctx.Done()
-			a.stopStandbyListeners()
-		}()
 	} else {
 		// Even for full bundle (UPX binary self-extracts in ~5s), hold readiness sockets until core binds,
 		// and stop them cleanly right before mihomo exec.
@@ -221,6 +226,8 @@ func runMainApp() {
 		Addr:              fmt.Sprintf("127.0.0.1:%d", a.webPort),
 		Handler:           a.guardMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	go func() {
 		<-ctx.Done()
@@ -246,6 +253,7 @@ func runMainApp() {
 	}
 	a.stopMihomo()
 	a.fw.Cleanup(context.Background())
+	a.fw.CleanupLANProxyGuard(context.Background())
 	log.Printf("mihomo companion stopped cleanly")
 }
 
@@ -397,11 +405,16 @@ func (a *App) superviseMihomo(ctx context.Context) {
 		_ = os.WriteFile(filepath.Join(a.runDir, "mihomo.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
 		log.Printf("mihomo started (pid=%d)", cmd.Process.Pid)
 
-		// Capture bundled core version on first successful startup.
-		go func() {
+		// Capture bundled core version on first successful startup (bound to this process lifecycle).
+		verCtx, verCancel := context.WithCancel(ctx)
+		go func(pctx context.Context) {
 			for i := 0; i < 15; i++ {
-				time.Sleep(1 * time.Second)
-				vCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				select {
+				case <-pctx.Done():
+					return
+				case <-time.After(1 * time.Second):
+				}
+				vCtx, cancel := context.WithTimeout(pctx, 2*time.Second)
 				ver, err := a.client.CoreVersion(vCtx)
 				cancel()
 				if err == nil && ver != "" {
@@ -415,13 +428,14 @@ func (a *App) superviseMihomo(ctx context.Context) {
 					return
 				}
 			}
-		}()
+		}(verCtx)
 
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 
 		select {
 		case <-ctx.Done():
+			verCancel()
 			terminateProcess(cmd.Process.Pid)
 			select {
 			case <-done:
@@ -431,6 +445,7 @@ func (a *App) superviseMihomo(ctx context.Context) {
 			}
 			return
 		case err := <-done:
+			verCancel()
 			a.mihomoMu.Lock()
 			a.mihomoCmd = nil
 			a.mihomoMu.Unlock()
@@ -479,7 +494,7 @@ func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
 	lanPort := a.settings.LANProxyPort
 	a.mu.RUnlock()
 
-	a.reconcileLANProxyGuard(ctx, lanEnabled, lanPort)
+	a.fw.ReconcileLANProxyGuard(ctx, lanEnabled, lanPort)
 	a.fw.RedirPort = a.redirPort
 	// When master switch is OFF (direct mode), also turn off QUIC rejection and custom CIDR redirects -> 100% FFE direct.
 	if coreMode == config.CoreModeDirect {
@@ -493,39 +508,11 @@ func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
 	}
 }
 
-// reconcileLANProxyGuard maintains ZTEPLUS_PLUG_MIHOMO_MIX on INPUT so the optional LAN mixed
-// listener is reachable ONLY from loopback and LAN bridge (never WAN/other interfaces), and fully
-// DROP-blocked on all interfaces when disabled.
-func (a *App) reconcileLANProxyGuard(ctx context.Context, enabled bool, port int) {
-	if port < 1024 || port > 65535 {
-		return
+func (a *App) streamHTTPClient() *http.Client {
+	if a.streamClient != nil {
+		return a.streamClient
 	}
-	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	const chain = "ZTEPLUS_PLUG_MIHOMO_MIX"
-	runIpt := func(args ...string) bool {
-		c, cCancel := context.WithTimeout(cctx, 3*time.Second)
-		defer cCancel()
-		return exec.CommandContext(c, "iptables", args...).Run() == nil
-	}
-	for i := 0; i < 16; i++ {
-		if !runIpt("-t", "filter", "-D", "INPUT", "-j", chain) {
-			break
-		}
-	}
-	_ = runIpt("-t", "filter", "-F", chain)
-	_ = runIpt("-t", "filter", "-X", chain)
-	if !runIpt("-t", "filter", "-N", chain) {
-		return
-	}
-	runIpt("-t", "filter", "-A", chain, "-i", "lo", "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "ACCEPT")
-	if enabled && a.lanBridge != "" {
-		runIpt("-t", "filter", "-A", chain, "-i", a.lanBridge, "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "ACCEPT")
-	}
-	// DROP both tcp and udp packets to this port arriving on non-LAN interfaces or when disabled.
-	runIpt("-t", "filter", "-A", chain, "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "DROP")
-	runIpt("-t", "filter", "-A", chain, "-p", "udp", "--dport", strconv.Itoa(port), "-j", "DROP")
-	runIpt("-t", "filter", "-I", "INPUT", "1", "-j", chain)
+	return &http.Client{Transport: &http.Transport{Proxy: nil}}
 }
 
 // writeConfigFile renders config.yaml and writes atomically into runDir.
@@ -535,7 +522,9 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 	a.mu.RUnlock()
 	_, manualOrdered, _ := parseManualNodes(s.ManualNodes)
 
-	materialized := a.materializePoolProxies()
+	snap := a.buildPoolSnapshot()
+	materialized := snap.Materialized
+	readySubs := a.readySubProviderIDs(s.SubProviders)
 	referenced := map[string]bool{}
 	for gi := range s.Groups {
 		// Copy Proxies slice before appending so we never mutate a.settings backing arrays.
@@ -572,11 +561,12 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		}
 	}
 	extra := map[string]nodes.Proxy{}
-	// Register ALL materialized pool nodes under their canonical pool display key in top-level `proxies`.
-	// Why: subscription nodes referenced only via group `use:` live inside provider objects under their RAW names,
-	// whereas the pool UI displays unique `Key` labels (e.g. renamed on collision). Registering every pool key at
-	// top-level ensures `GET /proxies/{poolKey}/delay` always finds the exact node in tunnel.Proxies() and never 404s.
-	// (mihomo's top-level proxies map is separate from provider inner maps, so raw names never collide with Keys.)
+	// Only materialize into top-level `proxies` when needed:
+	// - explicitly referenced by a group or chain proxy (including chain front/virtual nodes),
+	// - renamed due to cross-subscription name collision (disp != raw, so /proxies/{disp}/delay never 404s),
+	// - or from a subscription whose file provider is not ready on tmpfs.
+	// Non-colliding subscription nodes in ready file providers are already loaded by mihomo via `proxy-providers`
+	// (attached to BENCH-SPEED), avoiding double-instantiating hundreds of proxies in 64MiB core RAM.
 	reservedTopNames := map[string]bool{
 		"DIRECT": true, "REJECT": true, "GLOBAL": true, "SUB-UPDATE": true, engine.GroupSpeedBench: true,
 	}
@@ -587,11 +577,14 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		if name == "" || reservedTopNames[name] {
 			continue
 		}
-		extra[name] = cloneNodeMap(p)
+		src := snap.SourceByKey[name]
+		if src == "manual" || referenced[name] || snap.CollisionKeys[name] || (src != "" && !readySubs[src]) {
+			extra[name] = cloneNodeMap(p)
+		}
 	}
 	opts := engine.BuildOptions{
 		ExtraProxies:   extra,
-		ReadyFileSubs:  a.readySubProviderIDs(s.SubProviders),
+		ReadyFileSubs:  readySubs,
 		HostDNSPort:    a.hostDNSPort,
 		LANIP:          a.lanIP,
 		SubFetchPort:   a.subFetchPort,

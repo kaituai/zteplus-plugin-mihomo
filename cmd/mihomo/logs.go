@@ -259,9 +259,7 @@ func (a *App) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 	if a.client.Secret != "" {
 		req.Header.Set("Authorization", "Bearer "+a.client.Secret)
 	}
-	tr := &http.Transport{Proxy: nil}
-	defer tr.CloseIdleConnections()
-	resp, err := (&http.Client{Transport: tr}).Do(req)
+	resp, err := a.streamHTTPClient().Do(req)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return

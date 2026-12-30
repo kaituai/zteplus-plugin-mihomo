@@ -8,6 +8,9 @@
 
   var masterBusy = false;
   var trafficReconnectTimer = null;
+  var trafficAbortCtrl = null;
+  var overviewInFlight = false;
+  var tabPollInFlight = false;
 
   function renderMasterSwitch(ov) {
     var isOn = ov.core_mode !== 'direct';
@@ -26,6 +29,8 @@
   }
 
   function refreshOverview() {
+    if (overviewInFlight) return Promise.resolve();
+    overviewInFlight = true;
     return MH.api('api/overview').then(function (ov) {
       var ok = !!ov.ok;
       $('status-badge').className = 'badge ' + (ok ? (ov.core_mode === 'direct' ? 'muted' : 'green') : 'amber');
@@ -43,20 +48,37 @@
       $('status-badge').className = 'badge red';
       $('status-badge').textContent = '连接异常';
       MH.sync();
+    }).finally(function () {
+      overviewInFlight = false;
     });
   }
 
-  // Auto-reconnecting NDJSON traffic stream (renders both download & upload speeds).
-  function startTraffic() {
+  function stopTraffic() {
     if (trafficReconnectTimer) { clearTimeout(trafficReconnectTimer); trafficReconnectTimer = null; }
-    fetch(MH.base + '/api/traffic', { credentials: 'same-origin' }).then(function (res) {
+    if (trafficAbortCtrl) {
+      try { trafficAbortCtrl.abort(); } catch (_) {}
+      trafficAbortCtrl = null;
+    }
+  }
+
+  // Auto-reconnecting NDJSON traffic stream (pauses when tab is hidden to save router CPU/RAM).
+  function startTraffic() {
+    stopTraffic();
+    if (d.hidden) return;
+    var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    trafficAbortCtrl = ctrl;
+    var opts = { credentials: 'same-origin' };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(MH.base + '/api/traffic', opts).then(function (res) {
       if (!res.ok || !res.body) throw new Error('stream closed');
       var reader = res.body.getReader();
       var dec = new TextDecoder(), buf = '';
       function pump() {
         reader.read().then(function (r) {
           if (r.done) {
-            trafficReconnectTimer = setTimeout(startTraffic, 1500);
+            if (!d.hidden && trafficAbortCtrl === ctrl) {
+              trafficReconnectTimer = setTimeout(startTraffic, 1500);
+            }
             return;
           }
           buf += dec.decode(r.value, { stream: true });
@@ -70,12 +92,16 @@
           });
           pump();
         }).catch(function () {
-          trafficReconnectTimer = setTimeout(startTraffic, 3000);
+          if (!d.hidden && trafficAbortCtrl === ctrl) {
+            trafficReconnectTimer = setTimeout(startTraffic, 3000);
+          }
         });
       }
       pump();
     }).catch(function () {
-      trafficReconnectTimer = setTimeout(startTraffic, 3000);
+      if (!d.hidden && trafficAbortCtrl === ctrl) {
+        trafficReconnectTimer = setTimeout(startTraffic, 3000);
+      }
     });
   }
 
@@ -212,11 +238,36 @@
   MH.ensureGroupNames();
   MH.loadConns(true);
 
-  setInterval(fitFrameToContent, 3000);
+  function pollCurrentTab() {
+    if (d.hidden || tabPollInFlight) return;
+    var p = null;
+    if (state.currentTab === 'proxy') p = MH.loadGroups(false);
+    else if (state.currentTab === 'chain' && MH.loadChains) p = MH.loadChains();
+    else if (state.currentTab === 'conns') p = MH.loadConns(false);
+    if (p && typeof p.finally === 'function') {
+      tabPollInFlight = true;
+      p.finally(function () { tabPollInFlight = false; });
+    }
+  }
+
+  d.addEventListener('visibilitychange', function () {
+    if (d.hidden) {
+      stopTraffic();
+      if (MH.stopLogStream) MH.stopLogStream();
+    } else {
+      fitFrameToContent();
+      refreshOverview();
+      startTraffic();
+      pollCurrentTab();
+    }
+  });
+
   setInterval(function () {
+    if (!d.hidden) fitFrameToContent();
+  }, 3000);
+  setInterval(function () {
+    if (d.hidden) return;
     refreshOverview();
-    if (state.currentTab === 'proxy') { MH.loadGroups(false); }
-    if (state.currentTab === 'chain' && MH.loadChains) MH.loadChains();
-    if (state.currentTab === 'conns') MH.loadConns(false);
+    pollCurrentTab();
   }, 5000);
 })();

@@ -14,13 +14,21 @@ import (
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/nodes"
 )
 
-// computePoolEntries delegates key assignment to materializePoolProxies so UI keys and config names are 100% identical.
-func (a *App) computePoolEntries() ([]poolEntry, map[string][]string) {
+type poolSnapshot struct {
+	Entries       []poolEntry
+	Materialized  map[string]nodes.Proxy
+	CollisionKeys map[string]bool // subscription keys renamed on collision (disp != raw)
+	SourceByKey   map[string]string
+	GroupMembers  map[string][]string
+}
+
+// buildPoolSnapshot reads manual nodes and subscription YAML files ONCE and builds both UI entries
+// and materialized proxy maps with identical canonical keys.
+func (a *App) buildPoolSnapshot() poolSnapshot {
 	a.mu.RLock()
 	s := a.settings
 	a.mu.RUnlock()
 
-	keyMap := a.materializePoolProxies()
 	manualMap, _, manualMeta := parseManualNodes(s.ManualNodes)
 	provByName, provNames := a.loadProviderNodesFrom(s.SubProviders)
 
@@ -34,106 +42,30 @@ func (a *App) computePoolEntries() ([]poolEntry, map[string][]string) {
 		rawNameCount[n]++
 	}
 
-	entries := []poolEntry{}
+	entries := make([]poolEntry, 0, len(manualMap)+len(provByName))
+	mat := make(map[string]nodes.Proxy, len(manualMap)+len(provByName))
+	collisions := map[string]bool{}
+	sourceByKey := map[string]string{}
+	usedLabel := map[string]bool{}
+
 	mNames := make([]string, 0, len(manualMap))
 	for n := range manualMap {
 		mNames = append(mNames, n)
 	}
 	sort.Strings(mNames)
-	usedLabel := map[string]bool{}
 	for _, n := range mNames {
 		uniq := uniqueLabelFor(n, usedLabel)
-		p := manualMap[n]
+		p := cloneNodeMap(manualMap[n])
+		p["name"] = uniq
+		mat[uniq] = p
+		sourceByKey[uniq] = "manual"
 		mm := manualMeta[n]
 		entries = append(entries, poolEntry{
-			ID: mm.ID, Key: uniq, Display: uniq,
+			ID: mm.ID, Key: uniq, Name: uniq, Display: uniq,
 			Type: strings.ToUpper(fmt.Sprint(p["type"])), Server: fmt.Sprint(p["server"]), Port: fmt.Sprint(p["port"]),
 			SourceType: "manual", SourceName: "手动节点", SourceID: "manual", Tag: "手动节点",
 			RawURL: mm.RawURL, Proxy: p,
 		})
-	}
-	for _, sp := range s.SubProviders {
-		if !sp.Enabled {
-			continue
-		}
-		sn := sp.Name
-		if sn == "" {
-			sn = sp.ID
-		}
-		keys := append([]string(nil), provNames[sp.ID]...)
-		sort.Strings(keys)
-		for _, k := range keys {
-			p, ok := provByName[k]
-			if !ok {
-				continue
-			}
-			raw := strings.SplitN(k, "::", 2)[1]
-			disp := raw
-			if rawNameCount[raw] > 1 {
-				disp = raw + " · " + sn
-			}
-			disp = uniqueLabelFor(disp, usedLabel)
-			if _, ok := keyMap[disp]; !ok {
-				continue
-			}
-			entries = append(entries, poolEntry{
-				Key: disp, Display: disp,
-				Type: strings.ToUpper(fmt.Sprint(p["type"])), Server: fmt.Sprint(p["server"]), Port: fmt.Sprint(p["port"]),
-				SourceType: "sub", SourceName: sn, SourceID: sp.ID, Tag: sp.Tag, Proxy: p,
-			})
-		}
-	}
-
-	gMembers := map[string][]string{}
-	for _, g := range s.Groups {
-		gMembers[g.Name] = append([]string(nil), g.Proxies...)
-	}
-	for i := range entries {
-		e := &entries[i]
-		e.Name = e.Key
-		for gname, list := range gMembers {
-			for _, m := range list {
-				if m == e.Key {
-					e.Groups = append(e.Groups, gname)
-					break
-				}
-			}
-		}
-	}
-	return entries, gMembers
-}
-
-// materializePoolProxies returns map[poolEntryKey]nodes.Proxy to materialize into top-level mihomo `proxies`.
-func (a *App) materializePoolProxies() map[string]nodes.Proxy {
-	a.mu.RLock()
-	s := a.settings
-	a.mu.RUnlock()
-
-	manualMap, _, _ := parseManualNodes(s.ManualNodes)
-	provByName, provNames := a.loadProviderNodesFrom(s.SubProviders)
-
-	rawNameCount := map[string]int{}
-	for _, list := range provNames {
-		for _, k := range list {
-			rawNameCount[strings.SplitN(k, "::", 2)[1]]++
-		}
-	}
-	for n := range manualMap {
-		rawNameCount[n]++
-	}
-
-	out := map[string]nodes.Proxy{}
-	usedLabel := map[string]bool{}
-	mNames := make([]string, 0, len(manualMap))
-	for n := range manualMap {
-		mNames = append(mNames, n)
-	}
-	sort.Strings(mNames)
-	for _, n := range mNames {
-		disp := uniqueLabelFor(n, usedLabel)
-		p := cloneNodeMap(manualMap[n])
-		p["name"] = disp
-		out[disp] = p
 	}
 
 	for _, sp := range s.SubProviders {
@@ -159,10 +91,53 @@ func (a *App) materializePoolProxies() map[string]nodes.Proxy {
 			disp = uniqueLabelFor(disp, usedLabel)
 			cp := cloneNodeMap(p)
 			cp["name"] = disp
-			out[disp] = cp
+			mat[disp] = cp
+			sourceByKey[disp] = sp.ID
+			if disp != raw {
+				collisions[disp] = true
+			}
+			entries = append(entries, poolEntry{
+				Key: disp, Name: disp, Display: disp,
+				Type: strings.ToUpper(fmt.Sprint(cp["type"])), Server: fmt.Sprint(cp["server"]), Port: fmt.Sprint(cp["port"]),
+				SourceType: "sub", SourceName: sn, SourceID: sp.ID, Tag: sp.Tag, Proxy: cp,
+			})
 		}
 	}
-	return out
+
+	gMembers := map[string][]string{}
+	for _, g := range s.Groups {
+		gMembers[g.Name] = append([]string(nil), g.Proxies...)
+	}
+	for i := range entries {
+		e := &entries[i]
+		for gname, list := range gMembers {
+			for _, m := range list {
+				if m == e.Key {
+					e.Groups = append(e.Groups, gname)
+					break
+				}
+			}
+		}
+	}
+	return poolSnapshot{
+		Entries:       entries,
+		Materialized:  mat,
+		CollisionKeys: collisions,
+		SourceByKey:   sourceByKey,
+		GroupMembers:  gMembers,
+	}
+}
+
+// computePoolEntries delegates to buildPoolSnapshot so UI keys and config names are 100% identical
+// without reading subscription files twice.
+func (a *App) computePoolEntries() ([]poolEntry, map[string][]string) {
+	snap := a.buildPoolSnapshot()
+	return snap.Entries, snap.GroupMembers
+}
+
+// materializePoolProxies returns map[poolEntryKey]nodes.Proxy to materialize into top-level mihomo `proxies`.
+func (a *App) materializePoolProxies() map[string]nodes.Proxy {
+	return a.buildPoolSnapshot().Materialized
 }
 
 func uniqueLabelFor(base string, used map[string]bool) string {

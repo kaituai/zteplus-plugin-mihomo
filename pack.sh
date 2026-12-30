@@ -34,9 +34,10 @@ if [ ! -f "${MIHOMO_RAW}" ]; then
   chmod 0755 "${MIHOMO_RAW}"
 fi
 
-# 2. Cross-compile companion (pure Go static ARM64 ELF)
+# 2. Cross-compile companion (pure Go static ARM64 ELF, injecting buildID from manifest.json)
+BUILD_ID="$(python3 -c 'import json; m=json.load(open("manifest.json", encoding="utf-8")); print(f"{m[\"version\"]}-r{m[\"revision\"]}")')"
 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
-  -ldflags="-s -w" -o build/companion-arm64 ./cmd/mihomo
+  -ldflags="-s -w -X main.buildID=${BUILD_ID}" -o build/companion-arm64 ./cmd/mihomo
 
 # 3. Compress with bounded 2MiB dictionary (mandatory for router cgroup unpack memory limits)
 xz -9e --lzma2=dict=2MiB --check=crc32 -c build/companion-arm64 > build/companion.xz
