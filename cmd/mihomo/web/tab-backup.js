@@ -141,7 +141,7 @@
       MH.api('api/cache/fakeip/flush', { close_connections: false }).then(function (res) {
         MH.toast((res && res.message) || 'Fake-IP 缓存已清理', 'ok');
       }).catch(function (e) { MH.toast('清理失败：' + e.message, 'err'); })
-        .finally(function () { btn.disabled = false; btn.textContent = '立即清理'; });
+        .finally(function () { MH.setBtnLoading(btn, false); });
     };
 
     $('btnBackupGoLogs').onclick = function () {
@@ -158,7 +158,7 @@
         title: '重置为出厂配置',
         message: '将清空全部代理分组、订阅源、手动节点、链式节点、分流规则、场景分流与设备策略，' +
           '回到刚安装插件时的状态（告警开关会保留）。\n\n' +
-          '此操作不可撤销，建议先点上方「导出备份」。确定继续？',
+          '此操作不可撤销，建议先前往「配置备份」页导出备份。确定继续？',
         okText: '我已导出，确认重置',
         danger: true,
         onConfirm: function () {

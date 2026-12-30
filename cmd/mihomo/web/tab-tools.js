@@ -303,7 +303,8 @@
     if (r) {
       healthData.entries = r.entries || [];
       healthData.tested_all = !!r.tested_all;
-      if (r.at) lastHealthAt = r.at;
+      if (r.at_ms) lastHealthAt = MH.fmtLocalDateTime(r.at_ms);
+      else if (r.at) lastHealthAt = r.at;
       if ($('phSummaryText')) $('phSummaryText').textContent = r.running ? (r.message || '正在体检中…') : (r.message || '');
     }
     var isRunning = !!(r && r.running);
@@ -341,12 +342,7 @@
       median = (okDelays.length % 2 ? okDelays[mid] : Math.round((okDelays[mid - 1] + okDelays[mid]) / 2)) + 'ms';
     }
     if ($('phStatMedian')) $('phStatMedian').textContent = median;
-    if ($('phAtBadge')) $('phAtBadge').textContent = lastHealthAt || '报告';
-    if ($('phSummaryText2')) {
-      $('phSummaryText2').textContent = isRunning
-        ? ('正在体检中，完成后自动更新报告…')
-        : ('体检结论：共 ' + all.length + ' 条线路，可用 ' + (healthData.tested_all ? (all.length - deadNames.length) : '-') + ' 条，重复冗余 ' + dupNames.length + ' 条，超时失效 ' + deadNames.length + ' 个。');
-    }
+    if ($('phAtBadge')) $('phAtBadge').textContent = (isRunning ? '正在体检中 · ' : '体检时间：') + (lastHealthAt || '-');
 
     var btnRe = $('btnRunPoolHealthAgain');
     if (btnRe) {
@@ -425,7 +421,8 @@
     var maxD = okDelays.length ? okDelays[okDelays.length - 1] : 0;
 
     var md = '# mihomo 代理节点体检报告\n\n';
-    md += '- 生成时间：' + new Date().toLocaleString() + '（体检批次时间：' + lastHealthAt + '）\n';
+    md += '- 生成时间：' + MH.fmtLocalDateTime(Date.now()) + '\n';
+    md += '- 体检完成时间：' + (lastHealthAt || '-') + '\n';
     md += '- 线路总数：' + all.length + ' 条\n';
     md += '- 测通可用：' + (healthData.tested_all ? okDelays.length : '未测试') + ' 条\n';
     md += '- 重复冗余：' + dupNames.length + ' 条\n';

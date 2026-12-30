@@ -176,6 +176,14 @@
       'dialog.mihomo-dlg .btn.is-loading{opacity:0.85}',
       'dialog.mihomo-dlg .btn.btn-edit-blue{background:rgba(22,99,237,0.1)!important;color:#1d4ed8!important;border-color:rgba(22,99,237,0.24)!important}',
       'dialog.mihomo-dlg .btn.btn-del-red{background:rgba(220,38,38,0.08)!important;color:#dc2626!important;border-color:rgba(220,38,38,0.22)!important}',
+      'dialog.mihomo-dlg .ph-kpi-grid{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:12px;width:100%;box-sizing:border-box}',
+      'dialog.mihomo-dlg .ph-kpi{box-sizing:border-box;min-width:0}',
+      'dialog.mihomo-dlg .ph-kpi-label{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      'dialog.mihomo-dlg .ph-kpi-val{display:block}',
+      'dialog.mihomo-dlg .ph-rep-title-wrap{display:flex;flex-direction:row;align-items:center;gap:10px;flex-wrap:wrap}',
+      'dialog.mihomo-dlg .ph-rep-time{font-size:12.5px;color:var(--muted)}',
+      'dialog.mihomo-dlg .btn.btn-del-red{background:rgba(220,38,38,0.08)!important;color:#dc2626!important;border-color:rgba(220,38,38,0.22)!important}',
+      'dialog.mihomo-dlg a.btn{text-decoration:none}',
       '@media(max-width:720px){dialog.mihomo-dlg,dialog.mihomo-dlg.mihomo-wide,dialog.mihomo-dlg.mihomo-confirm{width:100%!important}dialog.mihomo-dlg .grid-2-form,dialog.mihomo-dlg .sub-grid-2{grid-template-columns:1fr}dialog.mihomo-dlg .flex-2-form{flex-direction:column}dialog.mihomo-dlg .pick-list{grid-template-columns:1fr}}'
     ].join('\n');
     hd.head.appendChild(st);

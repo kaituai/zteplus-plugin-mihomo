@@ -14,8 +14,9 @@ import (
 // LogEntry represents one structured mihomo log line kept in the in-memory ring buffer.
 type LogEntry struct {
 	ID      uint64 `json:"id"`
-	Time    string `json:"time"`
-	Level   string `json:"level"` // debug | info | warning | error
+	Time    string `json:"time"`    // Legacy HH:mm:ss (kept for log text export)
+	TsMs    int64  `json:"ts_ms"`   // Unix timestamp in milliseconds for exact browser-local YYYY-MM-DD HH:mm:ss rendering
+	Level   string `json:"level"`   // debug | info | warning | error
 	Message string `json:"message"`
 }
 
@@ -65,8 +66,11 @@ func (b *LogBuffer) Write(p []byte) (int, error) {
 func (b *LogBuffer) appendLocked(e LogEntry) {
 	b.nextID++
 	e.ID = b.nextID
+	if e.TsMs == 0 {
+		e.TsMs = time.Now().UnixMilli()
+	}
 	if e.Time == "" {
-		e.Time = time.Now().Format("15:04:05")
+		e.Time = time.UnixMilli(e.TsMs).Format("15:04:05")
 	}
 	if len(b.entries) >= b.max {
 		copy(b.entries, b.entries[1:])
@@ -141,16 +145,22 @@ func matchesLogLevel(entryLevel, filter string) bool {
 // parseMihomoLogLine extracts time, level, and msg from mihomo logfmt lines such as:
 // time="2026-12-28T09:07:33.536Z" level=info msg="Start initial..."
 func parseMihomoLogLine(line string) LogEntry {
+	nowMs := time.Now().UnixMilli()
 	e := LogEntry{
-		Time:    time.Now().Format("15:04:05"),
-		Level:   "info",
+		Time:  time.UnixMilli(nowMs).UTC().Format("15:04:05"),
+		TsMs:  nowMs,
+		Level: "info",
 		Message: line,
 	}
 	if tVal, ok := extractLogfmtField(line, "time="); ok {
 		if ts, err := time.Parse(time.RFC3339Nano, tVal); err == nil {
-			e.Time = ts.Local().Format("15:04:05")
-		} else if len(tVal) >= 19 {
-			e.Time = tVal[11:19]
+			e.TsMs = ts.UnixMilli()
+			e.Time = ts.UTC().Format("15:04:05")
+		} else if t2, err2 := time.Parse("2006-01-02 15:04:05", tVal); err2 == nil {
+			// Non-RFC3339 timestamps on ZTE stock firmware have no zone suffix; they are UTC.
+			t2utc := time.Date(t2.Year(), t2.Month(), t2.Day(), t2.Hour(), t2.Minute(), t2.Second(), 0, time.UTC)
+			e.TsMs = t2utc.UnixMilli()
+			e.Time = t2utc.Format("15:04:05")
 		}
 	}
 	if lv, ok := extractLogfmtField(line, "level="); ok {

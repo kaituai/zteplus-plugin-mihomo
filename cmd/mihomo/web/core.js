@@ -225,6 +225,13 @@
     }
   }
 
+  function fmtLocalDateTime(ms) {
+    var d = new Date(Number(ms) || Date.now());
+    if (isNaN(d.getTime())) return '';
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
   function targetOptionsHtml(allowReject) {
     var opts = '<option value="DIRECT">直连 (DIRECT)</option>';
     state.groupNames.forEach(function (g) {
@@ -348,6 +355,7 @@
     sortModeSelectHtml: sortModeSelectHtml,
     setBtnLoading: setBtnLoading,
     spinnerSVG: SPINNER_SVG,
+    fmtLocalDateTime: fmtLocalDateTime,
     targetOptionsHtml: targetOptionsHtml,
     fillTargets: fillTargets,
     ensureGroupNames: ensureGroupNames,

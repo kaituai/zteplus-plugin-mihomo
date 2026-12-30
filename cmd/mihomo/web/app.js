@@ -80,15 +80,16 @@
   }
 
   var TAB_HINTS = {
-    conns: '实时透视局域网流量 · 一键加规则',
-    chain: '前置中转与落地节点组合 · 链式出口管理',
-    proxy: '一站式管理分组、成员、切换与测速',
-    pool: '管理多格式订阅源与全协议手动节点',
-    rules: '自定义置顶 · 支持设备/场景/MRS',
-    alert: '告警开关 · 推送通道 · 异常线索',
-    lanshare: '局域网 HTTP / SOCKS5 共享代理 · 一键配置',
-    corecfg: '接管诊断 · 内核参数与热升级',
-    backup: '导出导入 · 迁移与排错'
+    conns: '实时连接与日志',
+    chain: '链式中转与落地',
+    proxy: '分组策略与选优',
+    pool: '节点池与收藏',
+    rules: '精细分流规则',
+    alert: '告警与异常线索',
+    lanshare: '内网共享代理',
+    corecfg: '内核参数与升级',
+    backup: '配置备份与恢复',
+    trouble: '故障排查与反馈'
   };
 
   function switchTabLoad() {

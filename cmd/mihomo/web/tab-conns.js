@@ -225,7 +225,7 @@
     list.forEach(function (it) {
       var lv = normLevel(it.level);
       html += '<div class="log-row lvl-' + lv + '">' +
-        '<span class="log-time">' + esc(it.time || '') + '</span>' +
+        '<span class="log-time">' + esc(it.ts_ms ? MH.fmtLocalDateTime(it.ts_ms) : (it.time || '')) + '</span>' +
         '<span class="log-lvl ' + lv + '">' + esc(lv === 'warning' ? 'WARN' : lv.toUpperCase()) + '</span>' +
         '<span class="log-msg">' + esc(it.message || '') + '</span>' +
       '</div>';
@@ -455,7 +455,7 @@
     };
     $('btnLogCopy').onclick = function () {
       var text = getFilteredLogs().map(function (it) {
-        return '[' + (it.time || '') + '] [' + String(it.level || 'info').toUpperCase() + '] ' + (it.message || '');
+        return '[' + (it.ts_ms ? MH.fmtLocalDateTime(it.ts_ms) : (it.time || '')) + '] [' + String(it.level || 'info').toUpperCase() + '] ' + (it.message || '');
       }).join('\n');
       if (!text) { MH.toast('当前没有可复制的日志', 'warn'); return; }
       if (navigator.clipboard && navigator.clipboard.writeText) {

@@ -79,7 +79,7 @@
       items.slice().reverse().forEach(function (it) {
         var lvl = it.level === 'error' ? 'error' : 'warning';
         html += '<div class="alert-log-row ' + lvl + '">' +
-          '<span class="alert-log-time mono">' + esc(it.time || '') + '</span>' +
+          '<span class="alert-log-time mono" style="min-width:146px">' + esc(it.ts_ms ? MH.fmtLocalDateTime(it.ts_ms) : (it.time || '')) + '</span>' +
           '<span class="alert-log-lvl ' + lvl + '">' + (lvl === 'error' ? 'ERROR' : 'WARN') + '</span>' +
           '<span class="alert-log-msg">' + esc(it.message || '') + '</span>' +
           '</div>';

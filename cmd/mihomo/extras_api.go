@@ -18,7 +18,7 @@ import (
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/rules"
 )
 
-const buildID = "1.4.7-r83"
+const buildID = "1.4.8-r84"
 
 // ---- Chain Proxies (dialer-proxy virtual nodes) ----
 
@@ -251,6 +251,7 @@ type poolHealthJob struct {
 	TestedAll bool              `json:"tested_all"`
 	Entries   []poolHealthEntry `json:"entries"`
 	At        string            `json:"at"`
+	AtMs      int64             `json:"at_ms"`
 }
 
 func nodeIdentityFingerprint(p map[string]any) string {
@@ -276,7 +277,7 @@ func (a *App) handlePoolHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": a.poolHealth.Running == false, "running": a.poolHealth.Running,
 		"message": a.poolHealth.Message, "tested_all": a.poolHealth.TestedAll,
-		"entries": entries, "at": a.poolHealth.At,
+		"entries": entries, "at": a.poolHealth.At, "at_ms": a.poolHealth.AtMs,
 	})
 }
 
@@ -387,6 +388,7 @@ func (a *App) handlePoolHealthRun(w http.ResponseWriter, r *http.Request) {
 		a.poolHealth.TestedAll = testD
 		a.poolHealth.Entries = list
 		a.poolHealth.At = time.Now().Format("15:04:05")
+		a.poolHealth.AtMs = time.Now().UnixMilli()
 		a.poolHealth.Message = fmt.Sprintf("体检完成：共 %d 条线路，重复冗余 %d 条，超时节点 %d 个", len(list), dupNodes, deadN)
 		a.poolHealth.mu.Unlock()
 	}(req.TestDelays)

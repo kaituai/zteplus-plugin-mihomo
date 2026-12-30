@@ -829,3 +829,24 @@ select.zp-native-hidden { display: none !important; }
 .chain-empty-title { font-size: 15px; font-weight: 600; margin-bottom: 8px; color: var(--text); }
 .chain-empty-desc { font-size: 12.5px; color: var(--muted); max-width: 540px; margin: 0 auto; line-height: 1.6; }
 @media (max-width: 860px) { .chain-cards-grid { grid-template-columns: 1fr; } .flow-arrow { display: none; } .chain-flow-banner { flex-direction: column; } .flow-step { width: 100%; } }
+
+.ph-kpi-kpi-fix {}
+.ph-report-head { display: flex; flex-direction: row; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.ph-rep-title-wrap { display: flex; flex-direction: row; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ph-rep-time { font-size: 12.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, monospace; }
+.ph-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+
+.trouble-tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.trouble-tool-item { display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--field); border: 1px solid var(--border); }
+.trouble-tool-item.danger-zone { border-color: rgba(220,38,38,.22); background: rgba(220,38,38,.03); }
+.tt-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tt-info b { font-size: 13.5px; color: var(--text); }
+.tt-info span { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.trouble-tool-item .btn { flex-shrink: 0; }
+
+.gh-feedback-card { display: flex; flex-direction: row; align-items: flex-start; gap: 16px; padding: 20px 22px; }
+.gh-feedback-icon { width: 44px; height: 44px; border-radius: 12px; background: var(--text); color: var(--bg, #fff); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.gh-feedback-body { flex: 1; min-width: 0; }
+.gh-feedback-body h3 { font-size: 15px; }
+.gh-link-btn { display: inline-flex; align-items: center; text-decoration: none; }
+@media (max-width: 780px) { .trouble-tools-grid { grid-template-columns: 1fr; } .ph-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
