@@ -40,6 +40,15 @@ type Manager struct {
 // DNS redirection (ZTEPLUS_DNS_REDIR / mihomo 1058) so they receive REAL IPs instead of Fake-IP 198.18.x.x
 // (otherwise exempt devices get fake IPs from DNS while their packets bypass mihomo -> blackhole).
 func (m *Manager) Apply(ctx context.Context, proxyDstCIDRs, directDstCIDRs, proxySrcCIDRs, directSrcCIDRs, exemptSrcCIDRs []string) error {
+	return m.ApplyOversea(ctx, proxyDstCIDRs, directDstCIDRs, proxySrcCIDRs, directSrcCIDRs, exemptSrcCIDRs, nil)
+}
+
+// ApplyOversea additionally accepts overseaSrcCIDRs (`oversea` 海外代理·国内直连 device CIDRs).
+// Oversea devices are deliberately NOT TCP-redirected into mihomo: domestic traffic keeps the stock
+// FFE hardware-accelerated kernel path at full bandwidth, and overseas traffic enters the tunnel via
+// Fake-IP DNS + the stock 198.18.0.0/15 redirect. Only the QUIC/UDP-443 guard still applies so QUIC
+// falls back to capturable TCP (Issue #7: game boosters & downloads must run at full bandwidth).
+func (m *Manager) ApplyOversea(ctx context.Context, proxyDstCIDRs, directDstCIDRs, proxySrcCIDRs, directSrcCIDRs, exemptSrcCIDRs, overseaSrcCIDRs []string) error {
 	m.Cleanup(ctx)
 
 	dstProxy := dedupeValidCIDRs(proxyDstCIDRs, directDstCIDRs)
@@ -48,8 +57,9 @@ func (m *Manager) Apply(ctx context.Context, proxyDstCIDRs, directDstCIDRs, prox
 	srcDirect := dedupeValidCIDRs(directSrcCIDRs, nil)
 
 	exDirect := dedupeValidCIDRs(exemptSrcCIDRs, nil)
+	exOversea := dedupeValidCIDRs(overseaSrcCIDRs, nil)
 	needNat := len(dstProxy) > 0 || len(srcProxy) > 0
-	needQuic := m.RejectQUIC || len(srcProxy) > 0
+	needQuic := m.RejectQUIC || len(srcProxy) > 0 || len(exOversea) > 0
 	needDNSEx := len(exDirect) > 0
 
 	if needDNSEx {
@@ -126,6 +136,9 @@ func (m *Manager) Apply(ctx context.Context, proxyDstCIDRs, directDstCIDRs, prox
 		} else {
 			// Global QUIC reject is off, but full/oversea-proxied devices still fall back to TCP so SNI & redir capture all HTTPS.
 			for _, sc := range srcProxy {
+				_, _ = m.exec(ctx, "-t", "filter", "-A", ChainGuard, "-s", sc, "-p", "udp", "--dport", "443", "-j", "REJECT")
+			}
+			for _, sc := range exOversea {
 				_, _ = m.exec(ctx, "-t", "filter", "-A", ChainGuard, "-s", sc, "-p", "udp", "--dport", "443", "-j", "REJECT")
 			}
 		}

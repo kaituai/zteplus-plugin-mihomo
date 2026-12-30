@@ -503,7 +503,7 @@ func (a *App) reconcileFirewall(ctx context.Context, comp rules.CompileOutput) {
 		return
 	}
 	a.fw.RejectQUIC = rejectQuic
-	if err := a.fw.Apply(ctx, comp.ProxyIPCIDRs, comp.DirectIPCIDRs, comp.ProxySrcCIDRs, comp.DirectSrcCIDRs, comp.ExemptSrcCIDRs); err != nil {
+	if err := a.fw.ApplyOversea(ctx, comp.ProxyIPCIDRs, comp.DirectIPCIDRs, comp.ProxySrcCIDRs, comp.DirectSrcCIDRs, comp.ExemptSrcCIDRs, comp.OverseaSrcCIDRs); err != nil {
 		log.Printf("iptables apply warning: %v", err)
 	}
 }

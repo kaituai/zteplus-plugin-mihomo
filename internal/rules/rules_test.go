@@ -98,8 +98,11 @@ func TestDevicePoliciesPriorityAndKeywordRule(t *testing.T) {
 	if len(out.DirectSrcCIDRs) != 1 || out.DirectSrcCIDRs[0] != "10.10.0.10/32" {
 		t.Fatalf("expected direct src CIDR 10.10.0.10/32, got %v", out.DirectSrcCIDRs)
 	}
-	if len(out.ProxySrcCIDRs) != 2 {
-		t.Fatalf("expected 2 proxy src CIDRs (oversea + global), got %v", out.ProxySrcCIDRs)
+	if len(out.ProxySrcCIDRs) != 1 {
+		t.Fatalf("expected 1 proxy src CIDR (global only; oversea is no longer iptables-redirected), got %v", out.ProxySrcCIDRs)
+	}
+	if len(out.OverseaSrcCIDRs) != 1 || out.OverseaSrcCIDRs[0] != "10.10.0.17/32" {
+		t.Fatalf("expected oversea src CIDR 10.10.0.17/32, got %v", out.OverseaSrcCIDRs)
 	}
 	_, kwTarget, kwFake := Diagnose(s, "api.openai.com")
 	if kwTarget != "PROXY" || !kwFake {

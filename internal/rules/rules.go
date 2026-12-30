@@ -147,6 +147,11 @@ type CompileOutput struct {
 	DirectIPCIDRs  []string
 	ProxySrcCIDRs  []string
 	DirectSrcCIDRs []string
+	// OverseaSrcCIDRs are `oversea` (海外代理·国内直连) device CIDRs. They are NOT iptables-redirected:
+	// domestic traffic stays on the stock FFE hardware-accelerated kernel path (full bandwidth), while
+	// overseas traffic enters the tunnel via Fake-IP DNS + stock 198.18.0.0/15 redirect. They only need
+	// the QUIC/UDP-443 guard so QUIC falls back to capturable TCP.
+	OverseaSrcCIDRs []string
 	RuleCount      int
 	ExemptSrcCIDRs []string // `direct` (整机直连·豁免) source CIDRs that must also bypass DNS redirect/Fake-IP
 	HasOversea     bool
@@ -345,7 +350,9 @@ func Compile(s config.Settings) CompileOutput {
 		if srcModeOf[cidr] == "direct" && mode != "direct" {
 			delete(directSrcSet, cidr)
 		}
-		if srcModeOf[cidr] == "proxy" && mode != "proxy" {
+		if srcModeOf[cidr] == "oversea" {
+			// oversea never entered proxy/direct sets, nothing to clean up
+		} else if srcModeOf[cidr] == "proxy" && mode != "proxy" {
 			delete(proxySrcSet, cidr)
 		}
 		srcModeOf[cidr] = mode
@@ -354,6 +361,8 @@ func Compile(s config.Settings) CompileOutput {
 		} else if mode == "proxy" {
 			proxySrcSet[cidr] = true
 		}
+		// `oversea` mode is tracked in srcModeOf only (for custom-rule precedence); oversea devices are
+		// deliberately NOT iptables-redirected so domestic traffic keeps full FFE kernel bandwidth.
 	}
 
 	for _, dp := range s.DevicePolicies {
@@ -384,7 +393,7 @@ func Compile(s config.Settings) CompileOutput {
 				tgt = "PROXY"
 			}
 			hasOversea = true
-			setSrcMode(cidr, "proxy")
+			setSrcMode(cidr, "oversea")
 			overseaCIDRs = append(overseaCIDRs, cidr)
 			overseaDeviceRules = append(overseaDeviceRules, "SRC-IP-CIDR,"+cidr+","+tgt)
 		}
@@ -574,10 +583,12 @@ func Compile(s config.Settings) CompileOutput {
 	for c := range proxySrcSet {
 		out.ProxySrcCIDRs = append(out.ProxySrcCIDRs, c)
 	}
+	out.OverseaSrcCIDRs = append(out.OverseaSrcCIDRs, overseaCIDRs...)
 	sort.Strings(out.DirectIPCIDRs)
 	sort.Strings(out.ProxyIPCIDRs)
 	sort.Strings(out.DirectSrcCIDRs)
 	sort.Strings(out.ProxySrcCIDRs)
+	sort.Strings(out.OverseaSrcCIDRs)
 	return out
 }
 
