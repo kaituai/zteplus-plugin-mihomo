@@ -55,4 +55,5 @@ jobs:
           files: |
             dist/mihomo-arm64.rpkg
             dist/mihomo-arm64-slim.rpkg
+            dist/publisher.pub
             dist/SHA256SUMS.txt
