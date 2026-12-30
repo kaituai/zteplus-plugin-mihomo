@@ -81,3 +81,43 @@ func TestValidateUpstreamDNS(t *testing.T) {
 		t.Fatalf("must reject non-loopback RPKG_UPSTREAM_DNS")
 	}
 }
+
+func TestBuildMihomoConfigIPv6Toggle(t *testing.T) {
+	s := config.Default()
+	// Default: IPv6 disabled
+	rawOff, _, err := BuildMihomoConfig(s, nil, "127.0.0.1:44077", 17890, 7892, 1058, 19097, "sec")
+	if err != nil {
+		t.Fatalf("build default config failed: %v", err)
+	}
+	var docOff struct {
+		IPv6 bool `yaml:"ipv6"`
+		DNS  struct {
+			IPv6 bool `yaml:"ipv6"`
+		} `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal(rawOff, &docOff); err != nil {
+		t.Fatalf("unmarshal default config failed: %v", err)
+	}
+	if docOff.IPv6 || docOff.DNS.IPv6 {
+		t.Fatalf("expected ipv6=false by default, got top=%v dns=%v", docOff.IPv6, docOff.DNS.IPv6)
+	}
+
+	// Enabled: both top-level ipv6 and dns.ipv6 become true
+	s.IPv6Enabled = true
+	rawOn, _, err := BuildMihomoConfig(s, nil, "127.0.0.1:44077", 17890, 7892, 1058, 19097, "sec")
+	if err != nil {
+		t.Fatalf("build ipv6-enabled config failed: %v", err)
+	}
+	var docOn struct {
+		IPv6 bool `yaml:"ipv6"`
+		DNS  struct {
+			IPv6 bool `yaml:"ipv6"`
+		} `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal(rawOn, &docOn); err != nil {
+		t.Fatalf("unmarshal ipv6-enabled config failed: %v", err)
+	}
+	if !docOn.IPv6 || !docOn.DNS.IPv6 {
+		t.Fatalf("expected ipv6=true when IPv6Enabled=true, got top=%v dns=%v", docOn.IPv6, docOn.DNS.IPv6)
+	}
+}

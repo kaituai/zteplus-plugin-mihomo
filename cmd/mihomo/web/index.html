@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=91">
+  <link rel="stylesheet" href="style.css?v=92">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=91" defer></script>
-  <script src="modal.js?v=91" defer></script>
-  <script src="tab-conns.js?v=91" defer></script>
-  <script src="tab-groups.js?v=91" defer></script>
-  <script src="tab-nodes.js?v=91" defer></script>
-  <script src="tab-rules.js?v=91" defer></script>
-  <script src="tab-alert.js?v=91" defer></script>
-  <script src="tab-settings.js?v=91" defer></script>
-  <script src="tab-backup.js?v=91" defer></script>
-  <script src="tab-tools.js?v=91" defer></script>
-  <script src="app.js?v=91" defer></script>
+  <script src="core.js?v=92" defer></script>
+  <script src="modal.js?v=92" defer></script>
+  <script src="tab-conns.js?v=92" defer></script>
+  <script src="tab-groups.js?v=92" defer></script>
+  <script src="tab-nodes.js?v=92" defer></script>
+  <script src="tab-rules.js?v=92" defer></script>
+  <script src="tab-alert.js?v=92" defer></script>
+  <script src="tab-settings.js?v=92" defer></script>
+  <script src="tab-backup.js?v=92" defer></script>
+  <script src="tab-tools.js?v=92" defer></script>
+  <script src="app.js?v=92" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -669,11 +669,47 @@
             <input type="checkbox" class="toggle core-auto-save" id="swUnifiedDelay">
           </div>
 
+          <div class="inset setting-row">
+            <div class="setting-row-text">
+              <div style="font-weight:600;margin-bottom:3px">启用 IPv6 解析与支持（DNS AAAA）</div>
+              <p class="muted sm m0">默认关闭。开启后允许 mihomo DNS 为直连与 Fake-IP 跳过域名返回真实 IPv6 (AAAA) 记录（适用于 IPv6 连通性测试及原生双栈访问）；切换时自动清理 Fake-IP 缓存。</p>
+            </div>
+            <input type="checkbox" class="toggle core-auto-save" id="swIPv6">
+          </div>
+
           <div class="inset" style="padding:13px 16px">
             <div style="font-weight:600;margin-bottom:6px">默认延迟测速地址（Delay Test URL）</div>
             <div class="inline-input-row">
               <input id="inpDelayTestUrl" class="mono" placeholder="https://www.gstatic.com/generate_204">
               <button type="button" class="btn primary" id="btnSaveDelayUrl">保存地址</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fake-IP 跳过清单（fake-ip-filter） -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <h3 class="m0">Fake-IP 跳过清单（fake-ip-filter）</h3>
+            <p class="muted sm" style="margin:4px 0 0">命中清单的域名始终返回真实 IP（跳过 <code>198.18.x.x</code> Fake-IP），适用于内网自定义 hosts 域名、NAS、局域网服务或特殊应用；在规则分流与全局代理模式下均优先生效。</p>
+          </div>
+          <span id="ffCountBadge" class="badge muted">0 条自定义</span>
+        </div>
+        <div class="stack">
+          <div class="inset" style="padding:12px 14px">
+            <div class="sm" style="font-weight:600;margin-bottom:6px">内置默认跳过（只读保护）</div>
+            <div id="builtinFakeIpTags" class="row wrap" style="gap:6px"></div>
+          </div>
+          <div class="inset" style="padding:13px 16px">
+            <div style="font-weight:600;margin-bottom:6px">自定义跳过域名（每行一条，支持 <code>#</code> 注释）</div>
+            <textarea id="txtFakeIpFilter" class="mono" rows="5" style="width:100%;resize:vertical" placeholder="支持写法示例：&#10;nas.example.com&#10;+.home.example.com&#10;*.corp.cn&#10;DOMAIN-KEYWORD,myrouter"></textarea>
+            <div class="row between wrap mt12" style="gap:8px;align-items:center">
+              <span class="mini-muted">支持精确域名（<code>a.b.com</code>）、后缀通配（<code>+.b.com</code> / <code>*.b.com</code>）及 Clash 规则语法，保存后自动清理 Fake-IP 缓存。</span>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn ghost" id="btnClearFakeIpFilter">清空自定义</button>
+                <button type="button" class="btn primary" id="btnSaveFakeIpFilter">保存并生效</button>
+              </div>
             </div>
           </div>
         </div>

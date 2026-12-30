@@ -216,6 +216,8 @@ type Settings struct {
 	RejectQUIC      bool               `json:"reject_quic"`
 	TCPConcurrent   bool               `json:"tcp_concurrent"`
 	UnifiedDelay    bool               `json:"unified_delay"`
+	IPv6Enabled     bool               `json:"ipv6_enabled"`
+	FakeIPFilter    []string           `json:"fake_ip_filter,omitempty"`
 	LANProxyEnabled bool               `json:"lan_proxy_enabled"`
 	LANProxyPort    int                `json:"lan_proxy_port"`
 	LANProxyUser    string             `json:"lan_proxy_user,omitempty"`
@@ -347,6 +349,10 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.TCPConcurrent)
 	case "unified_delay":
 		_ = json.Unmarshal(v, &s.UnifiedDelay)
+	case "ipv6_enabled":
+		_ = json.Unmarshal(v, &s.IPv6Enabled)
+	case "fake_ip_filter":
+		_ = json.Unmarshal(v, &s.FakeIPFilter)
 	case "lan_proxy_enabled":
 		_ = json.Unmarshal(v, &s.LANProxyEnabled)
 	case "lan_proxy_port":
@@ -357,6 +363,12 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.LANProxyPass)
 	case "chain_proxies":
 		_ = json.Unmarshal(v, &s.ChainProxies)
+	case "favorites":
+		_ = json.Unmarshal(v, &s.Favorites)
+	case "sub_update_mode":
+		_ = json.Unmarshal(v, &s.SubUpdateMode)
+	case "sub_update_group":
+		_ = json.Unmarshal(v, &s.SubUpdateGroup)
 	case "migrated_v1":
 		_ = json.Unmarshal(v, &s.MigratedV1)
 	case "proxy_mode":
@@ -798,6 +810,34 @@ func (s *Settings) Normalize() {
 		cleanRules = append(cleanRules, r)
 	}
 	s.Rules = cleanRules
+
+	// Normalize user-defined fake-ip-filter entries (deduplicated, comment-free, bounded).
+	seenFF := map[string]bool{}
+	var cleanFF []string
+	for _, raw := range s.FakeIPFilter {
+		entry := strings.TrimSpace(raw)
+		if entry == "" || strings.HasPrefix(entry, "#") {
+			continue
+		}
+		if hi := strings.Index(entry, " #"); hi >= 0 {
+			entry = strings.TrimSpace(entry[:hi])
+		}
+		entry = strings.TrimSpace(strings.TrimPrefix(entry, "- "))
+		entry = strings.Trim(entry, `"'`)
+		if entry == "" {
+			continue
+		}
+		key := strings.ToLower(entry)
+		if seenFF[key] {
+			continue
+		}
+		seenFF[key] = true
+		cleanFF = append(cleanFF, entry)
+		if len(cleanFF) >= 256 {
+			break
+		}
+	}
+	s.FakeIPFilter = cleanFF
 }
 
 func (s *Settings) GroupNames() map[string]bool {

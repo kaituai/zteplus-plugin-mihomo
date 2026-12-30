@@ -87,6 +87,23 @@
     }, 1800);
   }
 
+  function renderFakeIpFilter(customList, builtinList) {
+    var box = $('builtinFakeIpTags');
+    if (box && Array.isArray(builtinList)) {
+      box.innerHTML = builtinList.map(function (item) {
+        return '<span class="badge muted mono">' + MH.esc(item) + '</span>';
+      }).join('');
+    }
+    var arr = Array.isArray(customList) ? customList : [];
+    var ta = $('txtFakeIpFilter');
+    if (ta) ta.value = arr.join('\n');
+    var badge = $('ffCountBadge');
+    if (badge) {
+      badge.className = 'badge ' + (arr.length ? 'blue' : 'muted');
+      badge.textContent = arr.length + ' 条自定义';
+    }
+  }
+
   function loadSettingsTab() {
     loadSystemStatus();
     MH.api('api/core-settings').then(function (cs) {
@@ -94,8 +111,10 @@
       $('swQuic').checked = !!cs.reject_quic;
       $('swTcpConcurrent').checked = cs.tcp_concurrent !== false;
       $('swUnifiedDelay').checked = cs.unified_delay !== false;
+      if ($('swIPv6')) $('swIPv6').checked = !!cs.ipv6_enabled;
       $('inpDelayTestUrl').value = cs.delay_test_url || 'https://www.gstatic.com/generate_204';
       $('inpCoreMirror').value = cs.core_mirror_url || '';
+      renderFakeIpFilter(cs.fake_ip_filter || [], cs.builtin_fake_ip_filter || []);
 
       var nb2 = $('coreSaveBadge');
       if (nb2) { nb2.className = 'badge muted'; nb2.textContent = '自动保存'; }
@@ -125,10 +144,36 @@
           sniffer_enabled: $('swSniffer').checked,
           reject_quic: $('swQuic').checked,
           tcp_concurrent: $('swTcpConcurrent').checked,
-          unified_delay: $('swUnifiedDelay').checked
+          unified_delay: $('swUnifiedDelay').checked,
+          ipv6_enabled: $('swIPv6') ? $('swIPv6').checked : false
         }, '内核参数已热生效');
       };
     });
+
+    if ($('btnSaveFakeIpFilter')) {
+      $('btnSaveFakeIpFilter').onclick = function () {
+        var raw = ($('txtFakeIpFilter') && $('txtFakeIpFilter').value) || '';
+        var lines = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s && s.indexOf('#') !== 0; });
+        var btn = $('btnSaveFakeIpFilter');
+        MH.setBtnLoading(btn, true, '保存中');
+        saveCoreSettings({ fake_ip_filter: lines }, 'Fake-IP 跳过清单已保存并清理缓存').then(function () {
+          return MH.api('api/core-settings').then(function (cs) {
+            renderFakeIpFilter(cs.fake_ip_filter || [], cs.builtin_fake_ip_filter || []);
+          });
+        }).finally(function () {
+          MH.setBtnLoading(btn, false);
+        });
+      };
+    }
+
+    if ($('btnClearFakeIpFilter')) {
+      $('btnClearFakeIpFilter').onclick = function () {
+        if ($('txtFakeIpFilter')) $('txtFakeIpFilter').value = '';
+        saveCoreSettings({ fake_ip_filter: [] }, '已清空自定义 Fake-IP 跳过清单').then(function () {
+          renderFakeIpFilter([], null);
+        });
+      };
+    }
 
     $('btnSaveDelayUrl').onclick = function () {
       var u = $('inpDelayTestUrl').value.trim();

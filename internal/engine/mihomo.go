@@ -313,7 +313,7 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 	dns := map[string]any{
 		"enable":                  true,
 		"listen":                  fmt.Sprintf("127.0.0.1:%d", dnsPort),
-		"ipv6":                    false,
+		"ipv6":                    s.IPv6Enabled,
 		"enhanced-mode":           "fake-ip",
 		"fake-ip-range":           "198.18.0.1/16",
 		"fake-ip-filter-mode":     "rule",
@@ -378,7 +378,7 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		"listeners":                 listeners,
 		"mode":                      s.CoreMode,
 		"log-level":                 "info",
-		"ipv6":                      false,
+		"ipv6":                      s.IPv6Enabled,
 		"tcp-concurrent":            s.TCPConcurrent,
 		"unified-delay":             s.UnifiedDelay,
 		"keep-alive-idle":           30,

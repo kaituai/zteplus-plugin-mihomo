@@ -137,3 +137,67 @@ func TestFakeIPFilterDedupAndCaptivePortal(t *testing.T) {
 		t.Fatalf("expected captive portal connectivity-check domain excluded from Fake-IP")
 	}
 }
+
+func TestCustomFakeIPFilterRuleAndGlobalModes(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"nas.example.com", "DOMAIN,nas.example.com,real-ip"},
+		{"+.home.example.com", "DOMAIN-SUFFIX,home.example.com,real-ip"},
+		{"*.corp.cn", "DOMAIN-SUFFIX,corp.cn,real-ip"},
+		{".myintranet.net", "DOMAIN-SUFFIX,myintranet.net,real-ip"},
+		{"*.home.*", "DOMAIN-WILDCARD,*.home.*,real-ip"},
+		{"DOMAIN-KEYWORD,myrouter", "DOMAIN-KEYWORD,myrouter,real-ip"},
+		{"- DOMAIN-SUFFIX,lan.test.io,fake-ip", "DOMAIN-SUFFIX,lan.test.io,real-ip"},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeFakeIPFilterRule(tc.in)
+		if !ok || got != tc.want {
+			t.Fatalf("NormalizeFakeIPFilterRule(%q) = (%q, %v), want (%q, true)", tc.in, got, ok, tc.want)
+		}
+	}
+
+	s := config.Default()
+	s.DefaultTarget = "PROXY"
+	s.FakeIPFilter = []string{"nas.example.com", "+.home.example.com", "# comment", "nas.example.com"}
+	s.Rules = []config.RuleItem{
+		{Type: "suffix", Value: "example.com", Target: "PROXY", Enabled: true},
+	}
+	s.Normalize()
+	if len(s.FakeIPFilter) != 2 {
+		t.Fatalf("expected 2 cleaned custom fake-ip-filter items, got %v", s.FakeIPFilter)
+	}
+
+	out := Compile(s)
+	idxOf := func(list []string, target string) int {
+		for i, v := range list {
+			if v == target {
+				return i
+			}
+		}
+		return -1
+	}
+	iCustom := idxOf(out.FakeIPFilter, "DOMAIN,nas.example.com,real-ip")
+	iProxy := idxOf(out.FakeIPFilter, "DOMAIN-SUFFIX,example.com,fake-ip")
+	if iCustom < 0 || iProxy < 0 || iCustom >= iProxy {
+		t.Fatalf("custom fake-ip-filter must precede proxy fake-ip rule: custom=%d proxy=%d list=%v", iCustom, iProxy, out.FakeIPFilter)
+	}
+	_, _, fake := Diagnose(s, "nas.example.com")
+	if fake {
+		t.Fatalf("expected nas.example.com to diagnose as real-ip (fake=false)")
+	}
+	_, _, fakeSub := Diagnose(s, "pve.home.example.com")
+	if fakeSub {
+		t.Fatalf("expected pve.home.example.com to diagnose as real-ip (fake=false)")
+	}
+
+	// Also verify global mode retains custom fake-ip-filter entries before MATCH,fake-ip.
+	s.CoreMode = config.CoreModeGlobal
+	outGlobal := Compile(s)
+	igCustom := idxOf(outGlobal.FakeIPFilter, "DOMAIN-SUFFIX,home.example.com,real-ip")
+	igMatch := idxOf(outGlobal.FakeIPFilter, "MATCH,fake-ip")
+	if igCustom < 0 || igMatch < 0 || igCustom >= igMatch {
+		t.Fatalf("global mode must preserve custom fake-ip-filter before MATCH,fake-ip: %v", outGlobal.FakeIPFilter)
+	}
+}

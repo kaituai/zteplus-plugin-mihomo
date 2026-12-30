@@ -949,23 +949,26 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sniffer_enabled":    a.settings.SnifferEnabled,
-		"reject_quic":        a.settings.RejectQUIC,
-		"default_target":     a.settings.DefaultTarget,
-		"delay_test_url":     a.settings.DelayTestURL,
-		"core_mirror_url":    a.settings.CoreMirrorURL,
-		"notify_prefs":       a.settings.Notify,
-		"notify_enabled":     a.notify.Enabled(),
-		"tcp_concurrent":     a.settings.TCPConcurrent,
-		"unified_delay":      a.settings.UnifiedDelay,
-		"lan_proxy_enabled":  a.settings.LANProxyEnabled,
-		"lan_proxy_port":     a.settings.LANProxyPort,
-		"lan_proxy_user":     a.settings.LANProxyUser,
-		"lan_proxy_has_pass": a.settings.LANProxyPass != "",
-		"lan_ip":             a.lanIP,
-		"sub_update_mode":    a.settings.SubUpdateMode,
-		"sub_update_group":   a.settings.SubUpdateGroup,
-		"build_id":           buildID,
+		"sniffer_enabled":        a.settings.SnifferEnabled,
+		"reject_quic":            a.settings.RejectQUIC,
+		"default_target":         a.settings.DefaultTarget,
+		"delay_test_url":         a.settings.DelayTestURL,
+		"core_mirror_url":        a.settings.CoreMirrorURL,
+		"notify_prefs":           a.settings.Notify,
+		"notify_enabled":         a.notify.Enabled(),
+		"tcp_concurrent":         a.settings.TCPConcurrent,
+		"unified_delay":          a.settings.UnifiedDelay,
+		"ipv6_enabled":           a.settings.IPv6Enabled,
+		"fake_ip_filter":         a.settings.FakeIPFilter,
+		"builtin_fake_ip_filter": rules.BuiltinFakeIPFilterDomains(),
+		"lan_proxy_enabled":      a.settings.LANProxyEnabled,
+		"lan_proxy_port":         a.settings.LANProxyPort,
+		"lan_proxy_user":         a.settings.LANProxyUser,
+		"lan_proxy_has_pass":     a.settings.LANProxyPass != "",
+		"lan_ip":                 a.lanIP,
+		"sub_update_mode":        a.settings.SubUpdateMode,
+		"sub_update_group":       a.settings.SubUpdateGroup,
+		"build_id":               buildID,
 	})
 }
 
@@ -979,6 +982,8 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		NotifyPrefs       *config.NotifyPrefs `json:"notify_prefs"`
 		TCPConcurrent     *bool               `json:"tcp_concurrent"`
 		UnifiedDelay      *bool               `json:"unified_delay"`
+		IPv6Enabled       *bool               `json:"ipv6_enabled"`
+		FakeIPFilter      *[]string           `json:"fake_ip_filter"`
 		LANProxyEnabled   *bool               `json:"lan_proxy_enabled"`
 		LANProxyPort      *int                `json:"lan_proxy_port"`
 		LANProxyUser      *string             `json:"lan_proxy_user"`
@@ -992,6 +997,7 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	needReload := false
+	flushFakeIP := false
 	a.mu.Lock()
 	if req.SnifferEnabled != nil && a.settings.SnifferEnabled != *req.SnifferEnabled {
 		a.settings.SnifferEnabled = *req.SnifferEnabled
@@ -1008,6 +1014,16 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if req.UnifiedDelay != nil && a.settings.UnifiedDelay != *req.UnifiedDelay {
 		a.settings.UnifiedDelay = *req.UnifiedDelay
 		needReload = true
+	}
+	if req.IPv6Enabled != nil && a.settings.IPv6Enabled != *req.IPv6Enabled {
+		a.settings.IPv6Enabled = *req.IPv6Enabled
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.FakeIPFilter != nil {
+		a.settings.FakeIPFilter = *req.FakeIPFilter
+		needReload = true
+		flushFakeIP = true
 	}
 	if req.LANProxyEnabled != nil && a.settings.LANProxyEnabled != *req.LANProxyEnabled {
 		a.settings.LANProxyEnabled = *req.LANProxyEnabled
@@ -1065,8 +1081,16 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		if flushFakeIP {
+			fCtx, fCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = a.client.FlushFakeIP(fCtx)
+			fCancel()
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	a.mu.RLock()
+	savedFF := append([]string(nil), a.settings.FakeIPFilter...)
+	a.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fake_ip_filter": savedFF})
 }
 
 func (a *App) handleConfigExport(w http.ResponseWriter, r *http.Request) {

@@ -152,6 +152,129 @@ type CompileOutput struct {
 	HasOversea     bool
 }
 
+var builtinCaptiveDomains = []string{
+	"connectivitycheck.gstatic.com", "connect.rom.miui.com", "captive.apple.com",
+	"www.msftconnecttest.com", "www.msftncsi.com", "connectivitycheck.android.com",
+}
+
+var builtinIntranetSuffixes = []string{
+	"lan", "local", "localhost", "home.arpa", "internal",
+}
+
+// BuiltinFakeIPFilterDomains returns human-readable built-in real-ip exclusions for UI display.
+func BuiltinFakeIPFilterDomains() []string {
+	out := make([]string, 0, len(builtinIntranetSuffixes)+len(builtinCaptiveDomains))
+	for _, d := range builtinIntranetSuffixes {
+		out = append(out, "+."+d)
+	}
+	out = append(out, builtinCaptiveDomains...)
+	return out
+}
+
+// NormalizeFakeIPFilterRule converts a user-entered fake-ip-filter line into a valid mihomo
+// `fake-ip-filter-mode: rule` real-ip entry. Supports Clash domain rules (DOMAIN/DOMAIN-SUFFIX/
+// DOMAIN-KEYWORD/DOMAIN-WILDCARD), wildcard/suffix shorthand (+., *., .), and exact hostnames.
+func NormalizeFakeIPFilterRule(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.HasPrefix(v, "#") {
+		return "", false
+	}
+	if hi := strings.Index(v, " #"); hi >= 0 {
+		v = strings.TrimSpace(v[:hi])
+	}
+	v = strings.TrimSpace(strings.TrimPrefix(v, "- "))
+	v = strings.Trim(v, `"'`)
+	if v == "" {
+		return "", false
+	}
+
+	// Explicit Clash rule syntax: TYPE,payload[,real-ip|fake-ip]
+	if strings.Contains(v, ",") {
+		parts := strings.Split(v, ",")
+		if len(parts) < 2 {
+			return "", false
+		}
+		kind := strings.ToUpper(strings.TrimSpace(parts[0]))
+		payload := strings.ToLower(strings.TrimSpace(parts[1]))
+		if payload == "" || strings.ContainsAny(payload, " /\\:@") {
+			return "", false
+		}
+		switch kind {
+		case "DOMAIN":
+			payload = strings.TrimSuffix(strings.TrimPrefix(payload, "*."), ".")
+			if payload == "" {
+				return "", false
+			}
+			return "DOMAIN," + payload + ",real-ip", true
+		case "DOMAIN-SUFFIX":
+			payload = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(payload, "+."), "*."), "."), ".")
+			if payload == "" {
+				return "", false
+			}
+			return "DOMAIN-SUFFIX," + payload + ",real-ip", true
+		case "DOMAIN-KEYWORD":
+			return "DOMAIN-KEYWORD," + payload + ",real-ip", true
+		case "DOMAIN-WILDCARD":
+			return "DOMAIN-WILDCARD," + payload + ",real-ip", true
+		default:
+			return "", false
+		}
+	}
+
+	lower := strings.ToLower(strings.TrimSuffix(v, "."))
+	if lower == "" || strings.ContainsAny(lower, " /\\:@") {
+		return "", false
+	}
+	if strings.HasPrefix(lower, "+.") || strings.HasPrefix(lower, ".") {
+		dom := strings.TrimLeft(lower, "+.")
+		if dom == "" {
+			return "", false
+		}
+		if wildcardChars.MatchString(dom) {
+			return "DOMAIN-WILDCARD," + lower + ",real-ip", true
+		}
+		return "DOMAIN-SUFFIX," + dom + ",real-ip", true
+	}
+	if strings.HasPrefix(lower, "*.") {
+		dom := strings.TrimPrefix(lower, "*.")
+		if dom == "" {
+			return "", false
+		}
+		if wildcardChars.MatchString(dom) {
+			return "DOMAIN-WILDCARD," + lower + ",real-ip", true
+		}
+		return "DOMAIN-SUFFIX," + dom + ",real-ip", true
+	}
+	if wildcardChars.MatchString(lower) {
+		return "DOMAIN-WILDCARD," + lower + ",real-ip", true
+	}
+	return "DOMAIN," + lower + ",real-ip", true
+}
+
+func matchFakeIPFilterEntry(entry, host string) bool {
+	ruleLine, ok := NormalizeFakeIPFilterRule(entry)
+	if !ok {
+		return false
+	}
+	parts := strings.Split(ruleLine, ",")
+	if len(parts) < 2 {
+		return false
+	}
+	kind, payload := parts[0], parts[1]
+	switch kind {
+	case "DOMAIN":
+		return host == payload
+	case "DOMAIN-SUFFIX":
+		return host == payload || strings.HasSuffix(host, "."+payload)
+	case "DOMAIN-KEYWORD":
+		return strings.Contains(host, payload)
+	case "DOMAIN-WILDCARD":
+		return matchSimpleWildcard(payload, host)
+	default:
+		return false
+	}
+}
+
 // Compile builds mihomo rules + Fake-IP filter rules + custom iptables CIDR lists.
 //
 // Strict rule priority (first match wins):
@@ -172,10 +295,7 @@ func Compile(s config.Settings) CompileOutput {
 	// System captive-portal / connectivity-check domains MUST return real IPs so phones/PCs never
 	// show "connected to Wi-Fi but no internet" false-alarms when routed or intercepted.
 	var fakeFilterRaw []string
-	for _, d := range []string{
-		"connectivitycheck.gstatic.com", "connect.rom.miui.com", "captive.apple.com",
-		"www.msftconnecttest.com", "www.msftncsi.com", "connectivitycheck.android.com",
-	} {
+	for _, d := range builtinCaptiveDomains {
 		fakeFilterRaw = append(fakeFilterRaw, "DOMAIN,"+d+",real-ip")
 		out.MihomoRules = append(out.MihomoRules, "DOMAIN,"+d+",DIRECT")
 	}
@@ -188,9 +308,19 @@ func Compile(s config.Settings) CompileOutput {
 		}
 		out.MihomoRules = append(out.MihomoRules, fmt.Sprintf("IP-CIDR,%s,DIRECT,no-resolve", p.String()))
 	}
-	for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
+	for _, d := range builtinIntranetSuffixes {
 		out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+d+",DIRECT")
 		fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+d+",real-ip")
+	}
+
+	// User-defined custom fake-ip-filter entries (always take precedence over proxy rules so LAN/hosts
+	// domains resolve to their real IPs instead of 198.18.x.x Fake-IPs).
+	var customFakeFilter []string
+	for _, raw := range s.FakeIPFilter {
+		if ruleLine, ok := NormalizeFakeIPFilterRule(raw); ok {
+			customFakeFilter = append(customFakeFilter, ruleLine)
+			fakeFilterRaw = append(fakeFilterRaw, ruleLine)
+		}
 	}
 
 	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
@@ -397,9 +527,13 @@ func Compile(s config.Settings) CompileOutput {
 		fakeFilterRaw = []string{"MATCH,real-ip"}
 	case config.CoreModeGlobal:
 		globalFilter := []string{}
-		for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
+		for _, d := range builtinCaptiveDomains {
+			globalFilter = append(globalFilter, "DOMAIN,"+d+",real-ip")
+		}
+		for _, d := range builtinIntranetSuffixes {
 			globalFilter = append(globalFilter, "DOMAIN-SUFFIX,"+d+",real-ip")
 		}
+		globalFilter = append(globalFilter, customFakeFilter...)
 		globalFilter = append(globalFilter, "MATCH,fake-ip")
 		fakeFilterRaw = globalFilter
 	default:
@@ -476,6 +610,13 @@ func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
 				if p.Contains(addr) {
 					return DiagnoseResult{"IP-CIDR," + p.String() + " (私网保护直连)", "DIRECT", false, true}
 				}
+			}
+		}
+	}
+	if !isIP {
+		for _, entry := range s.FakeIPFilter {
+			if matchFakeIPFilterEntry(entry, v) {
+				return DiagnoseResult{"Fake-IP 跳过清单: " + entry + " (返回真实 IP)", "DIRECT", false, true}
 			}
 		}
 	}
