@@ -23,7 +23,6 @@ cleanup_chain() {
 
 if command -v iptables >/dev/null 2>&1; then
   cleanup_chain "$CH"
-  cleanup_chain ZTEPLUS_PLUG_MIHOMO_MIX
 
   iptables -t filter -N "$CH" >/dev/null 2>&1 || true
   iptables -t filter -A "$CH" -i lo -j ACCEPT >/dev/null 2>&1 || true
