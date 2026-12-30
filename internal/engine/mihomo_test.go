@@ -9,6 +9,27 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestFakeIPRangeAvoidsGithubBoostSubnet(t *testing.T) {
+	s := config.Default()
+	raw, _, err := BuildMihomoConfig(s, nil, "127.0.0.1:44077", 17890, 7892, 1058, 19097, "sec")
+	if err != nil {
+		t.Fatalf("build config failed: %v", err)
+	}
+	var doc struct {
+		DNS struct {
+			FakeIPRange string `yaml:"fake-ip-range"`
+		} `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	// Must stay inside 198.18/15 (host dataplane expects 198.18.x.x) but outside
+	// 198.18.64.0/24 (reserved for zteplus-plugin-github-boost) to avoid REDIRECT overlap.
+	if doc.DNS.FakeIPRange != "198.18.128.1/17" {
+		t.Fatalf("fake-ip-range must be 198.18.128.1/17 to avoid github-boost 198.18.64.0/24, got %s", doc.DNS.FakeIPRange)
+	}
+}
+
 func TestBuildMihomoConfigSecurityAndGroups(t *testing.T) {
 	s := config.Default()
 	s.SubProviders = []config.SubProvider{

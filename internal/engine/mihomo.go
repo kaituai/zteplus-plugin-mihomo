@@ -315,7 +315,7 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 		"listen":                  fmt.Sprintf("127.0.0.1:%d", dnsPort),
 		"ipv6":                    s.IPv6Enabled,
 		"enhanced-mode":           "fake-ip",
-		"fake-ip-range":           "198.18.0.1/16",
+		"fake-ip-range":           "198.18.128.1/17",
 		"fake-ip-filter-mode":     "rule",
 		"fake-ip-filter":          comp.FakeIPFilter,
 		"default-nameserver":      []string{"223.5.5.5", "119.29.29.29"},
