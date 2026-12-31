@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,14 +238,29 @@ type Settings struct {
 	LegacyMode          string `json:"proxy_mode,omitempty"`
 	LegacySelected      string `json:"selected_node,omitempty"`
 	MigratedV1          bool   `json:"migrated_v1,omitempty"`
-	// DirectOverrides (优先直连·直连例外名单): domain suffixes always kept on DIRECT + real-ip, taking
-	// precedence over per-device proxy policies (`oversea`/`global`) and remote proxy rule sets (Issue #11).
-	DirectOverrides     []string `json:"direct_overrides,omitempty"`
-	// WhitelistMode (白名单分流模式，仿岚路「社区代理列表，其他直连」): when true in rule mode, only domains
-	// matching explicit proxy rules / enabled proxy rule-providers get Fake-IP and enter the tunnel; all other
-	// domains return real IPs for direct kernel forwarding so local proxy apps (subscriptions & node IPs) are
-	// never dragged into proxy tunnels.
-	WhitelistMode       bool `json:"whitelist_mode,omitempty"`
+	// DirectOverrides (优先直连·直连例外名单): domain suffixes / =exact entries always kept on DIRECT + real-ip,
+	// taking precedence over per-device proxy policies (`oversea`/`global`) and remote proxy rule sets (Issue #11).
+	DirectOverrides []string `json:"direct_overrides,omitempty"`
+	// WhitelistMode (白名单分流模式「社区代理列表，其他直连」): when true in rule mode, only domains
+	// matching explicit proxy rules / enabled proxy rule-providers / builtin community list get Fake-IP and enter
+	// the tunnel; all other domains return real IPs for direct kernel forwarding so local proxy apps
+	// (subscriptions & node IPs) are never dragged into proxy tunnels.
+	WhitelistMode bool `json:"whitelist_mode,omitempty"`
+	// RulePolicyMode selects the diversion policy preset: "whitelist" (社区代理列表，其他直连),
+	// "outside" (国内域名直连，其他代理), or "custom" (默认规则分流，保留直连例外).
+	RulePolicyMode string `json:"rule_policy_mode,omitempty"`
+	// RuleProxyTarget is the proxy group used by whitelist-mode matched rules, proxy overrides,
+	// and custom mode when DefaultTarget is DIRECT/REJECT.
+	RuleProxyTarget string `json:"rule_proxy_target,omitempty"`
+	// ProxyOverrides (额外代理域名名单): domain suffixes / =exact entries forced to proxy target in
+	// rule mode, taking precedence over device policies and rule providers (Issue #11).
+	ProxyOverrides []string `json:"proxy_overrides,omitempty"`
+	// DirectGames keeps game platform domains (Steam/Epic/Battle.net/consoles) DIRECT + real-ip
+	// before device policies and rule providers (custom overrides/custom rules still win).
+	DirectGames bool `json:"direct_games,omitempty"`
+	// CommunityBuiltinOff disables the built-in offline community proxy domain list used by
+	// whitelist mode ("社区代理列表，其他直连").
+	CommunityBuiltinOff bool `json:"community_builtin_off,omitempty"`
 }
 
 // Clone returns a copy whose mutable slices are independent of the source.
@@ -270,14 +286,17 @@ func (s Settings) Clone() Settings {
 	}
 	s.Favorites = append([]string(nil), s.Favorites...)
 	s.DirectOverrides = append([]string(nil), s.DirectOverrides...)
+	s.ProxyOverrides = append([]string(nil), s.ProxyOverrides...)
 	return s
 }
 
 // Default builds a clean out-of-box configuration.
 func Default() Settings {
 	return Settings{
-		CoreMode:       CoreModeRule,
-		DefaultTarget:  "DIRECT",
+		CoreMode:        CoreModeRule,
+		RulePolicyMode:  "custom",
+		RuleProxyTarget: "PROXY",
+		DefaultTarget:   "DIRECT",
 		DelayTestURL:   "https://www.gstatic.com/generate_204",
 		Notify:         NotifyPrefs{CoreCrash: true, SubFailure: true, CoreUpgrade: true, MainNodeDown: true},
 		SnifferEnabled: true,
@@ -392,6 +411,16 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.DirectOverrides)
 	case "whitelist_mode":
 		_ = json.Unmarshal(v, &s.WhitelistMode)
+	case "rule_policy_mode":
+		_ = json.Unmarshal(v, &s.RulePolicyMode)
+	case "rule_proxy_target":
+		_ = json.Unmarshal(v, &s.RuleProxyTarget)
+	case "proxy_overrides":
+		_ = json.Unmarshal(v, &s.ProxyOverrides)
+	case "direct_games":
+		_ = json.Unmarshal(v, &s.DirectGames)
+	case "community_builtin_off":
+		_ = json.Unmarshal(v, &s.CommunityBuiltinOff)
 	case "lan_proxy_enabled":
 		_ = json.Unmarshal(v, &s.LANProxyEnabled)
 	case "lan_proxy_port":
@@ -719,6 +748,39 @@ func (s *Settings) Normalize() {
 		s.DefaultTarget = "DIRECT"
 	}
 
+	// Normalize rule policy mode and proxy target (Issue #11).
+	s.RulePolicyMode = strings.ToLower(strings.TrimSpace(s.RulePolicyMode))
+	if s.WhitelistMode {
+		s.RulePolicyMode = "whitelist"
+	} else if s.RulePolicyMode == "whitelist" {
+		s.RulePolicyMode = ""
+	}
+	switch s.RulePolicyMode {
+	case "whitelist":
+		s.WhitelistMode = true
+		s.DefaultTarget = "DIRECT"
+	case "outside":
+		s.WhitelistMode = false
+		if s.DefaultTarget == "DIRECT" || s.DefaultTarget == "REJECT" {
+			if t := s.ResolveProxyTarget("PROXY"); t != "" {
+				s.DefaultTarget = t
+			}
+		}
+	case "custom":
+		s.WhitelistMode = false
+	default:
+		if s.DefaultTarget != "DIRECT" && s.DefaultTarget != "REJECT" {
+			s.RulePolicyMode = "outside"
+		} else {
+			s.RulePolicyMode = "custom"
+		}
+	}
+	if t := s.ResolveProxyTarget(s.RuleProxyTarget); t != "" {
+		s.RuleProxyTarget = t
+	} else {
+		s.RuleProxyTarget = s.DefaultTarget
+	}
+
 	// Normalize scene rules: seed defaults on fresh install and append newly introduced built-in presets
 	// (e.g. scene-game-direct) to existing installations with Enabled=false so users can opt in with one click.
 	if s.SceneRules == nil {
@@ -877,36 +939,159 @@ func (s *Settings) Normalize() {
 		}
 	}
 	s.FakeIPFilter = cleanFF
-	// Normalize DirectOverrides as plain domain suffix strings (strip rule prefixes if pasted).
-	seenDO := map[string]bool{}
-	var cleanDO []string
-	for _, raw := range s.DirectOverrides {
-		line := strings.TrimSpace(strings.ToLower(raw))
+	// Normalize DirectOverrides / ProxyOverrides as plain suffix or =exact domains.
+	s.DirectOverrides = NormalizeDomainOverrideList(s.DirectOverrides, 512)
+	s.ProxyOverrides = NormalizeDomainOverrideList(s.ProxyOverrides, 512)
+	if len(s.DirectOverrides) > 0 && len(s.ProxyOverrides) > 0 {
+		directSet := map[string]bool{}
+		for _, d := range s.DirectOverrides {
+			directSet[d] = true
+		}
+		cleanPO := make([]string, 0, len(s.ProxyOverrides))
+		for _, p := range s.ProxyOverrides {
+			if !directSet[p] {
+				cleanPO = append(cleanPO, p)
+			}
+		}
+		s.ProxyOverrides = cleanPO
+	}
+}
+
+// ResolveProxyTarget returns prefer when it names a configured proxy group, otherwise "PROXY"
+// if configured, otherwise the first configured proxy group. Returns "" when no proxy group exists.
+func (s Settings) ResolveProxyTarget(prefer string) string {
+	prefer = strings.TrimSpace(prefer)
+	isGroup := func(name string) bool {
+		if name == "" || name == "DIRECT" || name == "REJECT" || name == "GLOBAL" {
+			return false
+		}
+		for _, g := range s.Groups {
+			if g.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if isGroup(prefer) {
+		return prefer
+	}
+	if isGroup("PROXY") {
+		return "PROXY"
+	}
+	for _, g := range s.Groups {
+		if isGroup(g.Name) {
+			return g.Name
+		}
+	}
+	return ""
+}
+
+// ValidOverrideDomain reports whether name is a plain domain suffix (no IP, URL, path or port).
+func ValidOverrideDomain(name string) bool {
+	if len(name) < 3 || len(name) > 253 || !strings.Contains(name, ".") {
+		return false
+	}
+	if strings.ContainsAny(name, " /\\:@,;?=*") {
+		return false
+	}
+	if net.ParseIP(name) != nil {
+		return false
+	}
+	for _, part := range strings.Split(name, ".") {
+		if part == "" || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ParseOverrideTokens parses one string of direct/proxy override input into canonical tokens.
+// Supports plain suffix domains, +./*./. prefixes, =domain / DOMAIN,domain exact syntax,
+// DOMAIN-SUFFIX,domain syntax; commas, spaces, Chinese commas and newlines separate plain entries.
+func ParseOverrideTokens(raw string) []string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		for _, prefix := range []string{"domain-suffix,", "domain,"} {
-			if strings.HasPrefix(line, prefix) {
-				line = strings.TrimPrefix(line, prefix)
-				if comma := strings.Index(line, ","); comma >= 0 {
-					line = line[:comma]
+		if hi := strings.Index(line, " #"); hi >= 0 {
+			line = strings.TrimSpace(line[:hi])
+		}
+		// Clash-style rule line: TYPE,payload[,target]
+		if comma := strings.Index(line, ","); comma > 0 {
+			head := strings.ToUpper(strings.TrimSpace(line[:comma]))
+			if head == "DOMAIN" || head == "DOMAIN-SUFFIX" {
+				rest := strings.TrimSpace(line[comma+1:])
+				if next := strings.Index(rest, ","); next >= 0 {
+					rest = strings.TrimSpace(rest[:next])
 				}
+				if tok, ok := canonicalOverrideToken(head, rest); ok {
+					out = append(out, tok)
+				}
+				continue
 			}
 		}
-		line = strings.TrimPrefix(line, "+.")
-		line = strings.TrimPrefix(line, "*.")
-		line = strings.TrimPrefix(line, ".")
-		line = strings.TrimSuffix(line, ".")
-		if line == "" || strings.ContainsAny(line, " /\\:@, ") || seenDO[line] {
-			continue
-		}
-		seenDO[line] = true
-		cleanDO = append(cleanDO, line)
-		if len(cleanDO) >= 512 {
-			break
+		line = strings.NewReplacer(",", " ", "，", " ").Replace(line)
+		for _, rawTok := range strings.Fields(line) {
+			if tok, ok := canonicalOverrideToken("", rawTok); ok {
+				out = append(out, tok)
+			}
 		}
 	}
-	s.DirectOverrides = cleanDO
+	return out
+}
+
+func canonicalOverrideToken(clashType, raw string) (string, bool) {
+	tok := strings.ToLower(strings.TrimSpace(raw))
+	if tok == "" || strings.HasPrefix(tok, "#") {
+		return "", false
+	}
+	exact := clashType == "DOMAIN"
+	if clashType == "" && strings.HasPrefix(tok, "=") {
+		exact = true
+		tok = strings.TrimPrefix(tok, "=")
+	}
+	tok = strings.TrimPrefix(tok, "+.")
+	tok = strings.TrimPrefix(tok, "*.")
+	tok = strings.TrimPrefix(tok, ".")
+	tok = strings.TrimSuffix(tok, ".")
+	if !ValidOverrideDomain(tok) {
+		return "", false
+	}
+	if exact {
+		return "=" + tok, true
+	}
+	return tok, true
+}
+
+// NormalizeDomainOverrideList parses direct_overrides / proxy_overrides entries.
+// Canonical output keeps exact entries prefixed with "=" and suffix entries as plain lowercase domains.
+func NormalizeDomainOverrideList(rawList []string, max int) []string {
+	if max <= 0 {
+		max = 512
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(rawList))
+	for _, raw := range rawList {
+		for _, key := range ParseOverrideTokens(raw) {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, key)
+			if len(out) >= max {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 func (s *Settings) GroupNames() map[string]bool {

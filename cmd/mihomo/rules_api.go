@@ -76,7 +76,10 @@ func (a *App) handleRuleProvidersSave(w http.ResponseWriter, r *http.Request) {
 	a.settings.Normalize()
 	rps := append([]config.RuleProviderSpec(nil), a.settings.RuleProviders...)
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -103,7 +106,10 @@ func (a *App) handleRuleProvidersPreset(w http.ResponseWriter, r *http.Request) 
 		Preset      string `json:"preset"`
 		ClearCustom bool   `json:"clear_custom"`
 	}
-	_ = decodeJSON(r, 1<<20, &req)
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	catalog := map[string]config.RuleProviderSpec{}
 	for _, c := range config.RuleProviderCatalog() {
@@ -137,6 +143,8 @@ func (a *App) handleRuleProvidersPreset(w http.ResponseWriter, r *http.Request) 
 		a.settings.RuleProviders = enableSet(map[string]string{
 			"rs-gfw": "PROXY", "rs-ai": "PROXY", "rs-cn": "DIRECT", "rs-bank-cn": "DIRECT",
 		}, existing)
+		a.settings.RulePolicyMode = "custom"
+		a.settings.WhitelistMode = false
 		a.settings.DefaultTarget = "DIRECT"
 		if req.ClearCustom {
 			a.settings.Rules = nil
@@ -145,6 +153,8 @@ func (a *App) handleRuleProvidersPreset(w http.ResponseWriter, r *http.Request) 
 		a.settings.RuleProviders = enableSet(map[string]string{
 			"rs-oversea": "PROXY", "rs-ai": "PROXY", "rs-cn": "DIRECT", "rs-bank-cn": "DIRECT",
 		}, existing)
+		a.settings.RulePolicyMode = "custom"
+		a.settings.WhitelistMode = false
 		a.settings.DefaultTarget = "DIRECT"
 		if req.ClearCustom {
 			a.settings.Rules = nil
@@ -159,7 +169,10 @@ func (a *App) handleRuleProvidersPreset(w http.ResponseWriter, r *http.Request) 
 	a.settings.Normalize()
 	rps := append([]config.RuleProviderSpec(nil), a.settings.RuleProviders...)
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -239,10 +252,16 @@ func (a *App) handleRulesSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DefaultTarget != "" {
 		a.settings.DefaultTarget = req.DefaultTarget
+		if a.settings.RulePolicyMode == "outside" && (req.DefaultTarget == "DIRECT" || req.DefaultTarget == "REJECT") {
+			a.settings.RulePolicyMode = "custom"
+		}
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -344,7 +363,10 @@ func (a *App) handleRulesAdd(w http.ResponseWriter, r *http.Request) {
 	a.settings.Rules = append(added, kept...)
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

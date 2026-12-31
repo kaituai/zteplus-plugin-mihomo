@@ -163,7 +163,7 @@ var builtinCaptiveDomains = []string{
 }
 
 var builtinIntranetSuffixes = []string{
-	"lan", "local", "localhost", "home.arpa", "internal",
+	"lan", "local", "localhost", "home.arpa", "internal", "arpa", "home", "invalid", "test", "onion",
 }
 
 // BuiltinFakeIPFilterDomains returns human-readable built-in real-ip exclusions for UI display.
@@ -283,17 +283,84 @@ func matchFakeIPFilterEntry(entry, host string) bool {
 // Compile builds mihomo rules + Fake-IP filter rules + custom iptables CIDR lists.
 //
 // Strict rule priority (first match wins):
-//  1. Private/reserved CIDRs & intranet suffixes -> DIRECT (hard lock, never overridable)
-//  2. User custom rules in exact list order (including SRC-IP-CIDR per-device rules)
-//  3. Enabled scenario rules (Play store / downloads / AI / video / custom)
-//  4. Enabled remote rule-providers (MRS rule sets)
-//  5. MATCH,<DefaultTarget>
+//  1. Private/reserved CIDRs & intranet/reserved suffixes -> DIRECT (hard lock, never overridable)
+//  2. Direct/proxy overrides (优先直连例外 + 额外代理域名; exact entries before suffix, direct wins ties)
+//  3. User custom DIRECT rules & optional game platform direct
+//  4. Per-device policies (whitelist mode disables blanket proxy so unlisted domains stay direct)
+//  5. Built-in domestic direct protection / custom rules / scenes / enabled rule-providers
+//  6. Built-in offline community proxy list (whitelist mode)
+//  7. MATCH,<DefaultTarget>
 //
 // Fake-IP strategy (critical for ZTEPlus redirect_cidrs=["198.18.0.0/15"] + FFE hardware offload):
 //   - CoreModeDirect: FakeIPFilter=["MATCH,real-ip"] and zero custom iptables redirects -> 100% stock FFE direct.
 //   - CoreModeGlobal: Intranet stays real-ip, tail is "MATCH,fake-ip" so all external domains enter tunnel.
 //   - CoreModeRule:   Each rule emits real-ip (DIRECT/REJECT) or fake-ip (proxy group);
-//     tail is "MATCH,real-ip" when DefaultTarget is DIRECT/REJECT, or "MATCH,fake-ip" when DefaultTarget is a proxy group.
+//     tail is "MATCH,real-ip" when DefaultTarget is DIRECT/REJECT (or whitelist mode), or "MATCH,fake-ip" when DefaultTarget is a proxy group.
+type overrideEntry struct {
+	Exact bool
+	Dom   string
+}
+
+// parseOverrideDomains parses direct_overrides / proxy_overrides into canonical exact/suffix entries.
+func parseOverrideDomains(list []string) []overrideEntry {
+	var out []overrideEntry
+	seen := map[string]bool{}
+	for _, key := range config.ParseOverrideTokens(strings.Join(list, "\n")) {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		exact := strings.HasPrefix(key, "=")
+		out = append(out, overrideEntry{Exact: exact, Dom: strings.TrimPrefix(key, "=")})
+	}
+	return out
+}
+
+// matchExactOverride matches an exact (=domain) override entry.
+func matchExactOverride(entries []overrideEntry, host string) (overrideEntry, bool) {
+	for _, e := range entries {
+		if e.Exact && host == e.Dom {
+			return e, true
+		}
+	}
+	return overrideEntry{}, false
+}
+
+// matchSuffixOverride matches a suffix override entry (domain or subdomain).
+func matchSuffixOverride(entries []overrideEntry, host string) (overrideEntry, bool) {
+	for _, e := range entries {
+		if !e.Exact && (host == e.Dom || strings.HasSuffix(host, "."+e.Dom)) {
+			return e, true
+		}
+	}
+	return overrideEntry{}, false
+}
+
+// effectiveRulePolicy resolves the active diversion preset (whitelist / outside / custom) and whether
+// whitelist mode is active. WhitelistMode remains authoritative when mutated directly (e.g. tests).
+func effectiveRulePolicy(s config.Settings) (mode string, whitelist bool, rawDT string) {
+	rawDT = strings.TrimSpace(s.DefaultTarget)
+	whitelist = s.WhitelistMode
+	mode = strings.ToLower(strings.TrimSpace(s.RulePolicyMode))
+	if whitelist {
+		mode = "whitelist"
+	}
+	if mode == "whitelist" && !whitelist {
+		mode = ""
+	}
+	if mode == "" {
+		if rawDT != "" && rawDT != "DIRECT" && rawDT != "REJECT" {
+			mode = "outside"
+		} else {
+			mode = "custom"
+		}
+	}
+	if mode == "outside" && (rawDT == "DIRECT" || rawDT == "REJECT") {
+		mode = "custom"
+	}
+	return mode, whitelist, rawDT
+}
+
 func Compile(s config.Settings) CompileOutput {
 	out := CompileOutput{RuleProviders: map[string]any{}}
 
@@ -329,13 +396,84 @@ func Compile(s config.Settings) CompileOutput {
 	}
 
 	directCIDRSet := map[string]bool{}
-	// Priority direct overrides (优先直连·指定直连例外): BEFORE any per-device proxy policies and remote
-	// proxy rule sets so user-listed domains are never proxied even on full-proxy / oversea devices (Issue #11).
-	for _, dom := range s.DirectOverrides {
-		m := "DOMAIN-SUFFIX," + dom
-		out.MihomoRules = append(out.MihomoRules, m+",DIRECT")
-		fakeFilterRaw = append(fakeFilterRaw, m+",real-ip")
+
+	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
+	for _, g := range s.Groups {
+		groupTargets[g.Name] = true
+	}
+	validTarget := func(t string) bool { return groupTargets[t] }
+
+	mode, whitelist, rawDT := effectiveRulePolicy(s)
+	ruleProxyTarget := s.ResolveProxyTarget(s.RuleProxyTarget)
+	if ruleProxyTarget == "" {
+		ruleProxyTarget = s.ResolveProxyTarget(rawDT)
+	}
+	if ruleProxyTarget == "" || !validTarget(ruleProxyTarget) {
+		ruleProxyTarget = "DIRECT"
+	}
+	overrideProxyTarget := ruleProxyTarget
+	if !whitelist && rawDT != "" && rawDT != "DIRECT" && rawDT != "REJECT" && validTarget(rawDT) {
+		overrideProxyTarget = rawDT
+	}
+
+	// Priority direct/proxy overrides (优先直连例外 + 额外代理域名): BEFORE any per-device proxy policies and
+	// remote proxy rule sets. Exact entries (=domain) precede suffix entries; direct wins on equal keys (Issue #11).
+	directEntries := parseOverrideDomains(s.DirectOverrides)
+	proxyEntries := parseOverrideDomains(s.ProxyOverrides)
+	if len(directEntries) > 0 && len(proxyEntries) > 0 {
+		directKeys := map[string]bool{}
+		for _, e := range directEntries {
+			k := e.Dom
+			if e.Exact {
+				k = "=" + e.Dom
+			}
+			directKeys[k] = true
+		}
+		kept := make([]overrideEntry, 0, len(proxyEntries))
+		for _, e := range proxyEntries {
+			k := e.Dom
+			if e.Exact {
+				k = "=" + e.Dom
+			}
+			if !directKeys[k] {
+				kept = append(kept, e)
+			}
+		}
+		proxyEntries = kept
+	}
+	emitOverride := func(e overrideEntry, target string) {
+		kind := "DOMAIN-SUFFIX"
+		if e.Exact {
+			kind = "DOMAIN"
+		}
+		m := kind + "," + e.Dom
+		out.MihomoRules = append(out.MihomoRules, m+","+target)
+		action := "fake-ip"
+		if target == "DIRECT" || target == "REJECT" {
+			action = "real-ip"
+		}
+		fakeFilterRaw = append(fakeFilterRaw, m+","+action)
 		out.RuleCount++
+	}
+	for _, e := range directEntries {
+		if e.Exact {
+			emitOverride(e, "DIRECT")
+		}
+	}
+	for _, e := range proxyEntries {
+		if e.Exact {
+			emitOverride(e, overrideProxyTarget)
+		}
+	}
+	for _, e := range directEntries {
+		if !e.Exact {
+			emitOverride(e, "DIRECT")
+		}
+	}
+	for _, e := range proxyEntries {
+		if !e.Exact {
+			emitOverride(e, overrideProxyTarget)
+		}
 	}
 	// User explicit DIRECT rules (except SRC-IP-CIDR) also precede `global` per-device full-proxy so a
 	// user-added direct rule is never shadowed by a device-level blanket proxy policy (Issue #11).
@@ -364,11 +502,15 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
-	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
-	for _, g := range s.Groups {
-		groupTargets[g.Name] = true
+	// Game platform domains direct (游戏平台域名直连): wins over device policies and rule providers;
+	// explicit direct/proxy overrides and custom DIRECT rules above still win.
+	if s.CoreMode == config.CoreModeRule && s.DirectGames {
+		for _, dom := range BuiltinGamesDomains() {
+			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+",DIRECT")
+			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",real-ip")
+			out.RuleCount++
+		}
 	}
-	validTarget := func(t string) bool { return groupTargets[t] }
 
 	proxyCIDRSet := map[string]bool{}
 
@@ -419,6 +561,12 @@ func Compile(s config.Settings) CompileOutput {
 			if !validTarget(tgt) || tgt == "DIRECT" || tgt == "REJECT" {
 				tgt = "PROXY"
 			}
+			if whitelist {
+				// Whitelist mode: do NOT blanket-proxy the device; only domains matched by proxy rules
+				// enter the tunnel, everything else stays DIRECT (Issue #11).
+				setSrcMode(cidr, "oversea")
+				continue
+			}
 			setSrcMode(cidr, "proxy")
 			out.MihomoRules = append(out.MihomoRules, "SRC-IP-CIDR,"+cidr+","+tgt)
 			out.RuleCount++
@@ -427,14 +575,13 @@ func Compile(s config.Settings) CompileOutput {
 			if !validTarget(tgt) || tgt == "DIRECT" || tgt == "REJECT" {
 				tgt = "PROXY"
 			}
-			hasOversea = true
-			if s.WhitelistMode {
+			if whitelist {
 				// Whitelist mode: do NOT blanket-proxy the device via SRC-IP-CIDR; let explicit proxy rules
 				// (and matched Fake-IP domains) decide proxy, while everything else falls through to DIRECT.
 				setSrcMode(cidr, "oversea")
-				overseaCIDRs = append(overseaCIDRs, cidr)
 				continue
 			}
+			hasOversea = true
 			setSrcMode(cidr, "oversea")
 			overseaCIDRs = append(overseaCIDRs, cidr)
 			overseaDeviceRules = append(overseaDeviceRules, "SRC-IP-CIDR,"+cidr+","+tgt)
@@ -442,20 +589,6 @@ func Compile(s config.Settings) CompileOutput {
 	}
 	sort.Strings(out.ExemptSrcCIDRs)
 	out.HasOversea = hasOversea
-
-	// Built-in domestic service domain direct-protection (WeChat/QQ, Alipay/Taobao, Douyin, Baidu, Bilibili, etc.).
-	// Active whenever any `oversea` device policy exists so users never hit domestic-apps-over-proxy spinning
-	// just because remote rs-cn wasn't enabled or failed to download.
-	if hasOversea && s.CoreMode != config.CoreModeDirect {
-		out.RuleProviders["cn-builtin-ipcidr"] = map[string]any{
-			"type": "inline", "behavior": "ipcidr", "payload": BuiltinChinaIPv4CIDRs(),
-		}
-		for _, dom := range BuiltinChinaDirectDomains() {
-			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+",DIRECT")
-			out.RuleCount++
-			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",real-ip")
-		}
-	}
 
 	// 1) User custom rules in exact priority order.
 	for _, r := range s.Rules {
@@ -503,6 +636,22 @@ func Compile(s config.Settings) CompileOutput {
 		}
 		out.MihomoRules = append(out.MihomoRules, line)
 		out.RuleCount++
+	}
+
+	// Built-in domestic service domain direct-protection (WeChat/QQ, Alipay/Taobao, Douyin, Baidu, Bilibili, etc.).
+	// Active whenever any `oversea` device policy exists or outside mode (国内域名直连，其他代理) is active so users
+	// never hit domestic-apps-over-proxy spinning just because remote rs-cn wasn't enabled or failed to download.
+	// Placed AFTER user custom rules so explicit custom rules/overrides still take precedence.
+	needBuiltinCN := hasOversea || (s.CoreMode == config.CoreModeRule && !whitelist && mode == "outside")
+	if needBuiltinCN && s.CoreMode != config.CoreModeDirect {
+		out.RuleProviders["cn-builtin-ipcidr"] = map[string]any{
+			"type": "inline", "behavior": "ipcidr", "payload": BuiltinChinaIPv4CIDRs(),
+		}
+		for _, dom := range BuiltinChinaDirectDomains() {
+			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+",DIRECT")
+			out.RuleCount++
+			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",real-ip")
+		}
 	}
 
 	// 2) Scenario-based rules.
@@ -555,6 +704,15 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
+	// 3a) Built-in offline community proxy list for whitelist mode ("社区代理列表，其他直连").
+	if whitelist && s.CoreMode == config.CoreModeRule && !s.CommunityBuiltinOff && ruleProxyTarget != "DIRECT" {
+		for _, dom := range BuiltinCommunityProxyDomains() {
+			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+","+ruleProxyTarget)
+			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",fake-ip")
+			out.RuleCount++
+		}
+	}
+
 	// 3b) Per-device `oversea` policies: first protect pure-IP connections to China mainland IP ranges
 	// (critical for WeChat/long-connection sockets without SNI), then route remaining traffic to group.
 	if hasOversea && s.CoreMode != config.CoreModeDirect {
@@ -568,15 +726,21 @@ func Compile(s config.Settings) CompileOutput {
 		out.RuleCount++
 	}
 
-	dt := strings.TrimSpace(s.DefaultTarget)
+	dt := rawDT
 	if dt == "" || !validTarget(dt) {
 		dt = "DIRECT"
 	}
-	if s.WhitelistMode && s.CoreMode == config.CoreModeRule {
-		// Whitelist mode: unlisted domains are real-ip DIRECT by design; global-direct explicit allowlist
-		// fallback target only if user selected DIRECT.
-		if dt != "REJECT" {
-			dt = "DIRECT"
+	switch mode {
+	case "whitelist":
+		// Whitelist mode: unlisted domains are real-ip DIRECT by design; matched proxy rules use RuleProxyTarget.
+		dt = "DIRECT"
+	case "outside":
+		// Outside mode: domestic direct, everything else uses the selected proxy group.
+		if dt == "DIRECT" || dt == "REJECT" {
+			dt = ruleProxyTarget
+			if dt == "" || !validTarget(dt) {
+				dt = "DIRECT"
+			}
 		}
 	}
 	out.MihomoRules = append(out.MihomoRules, "MATCH,"+dt)
@@ -603,7 +767,7 @@ func Compile(s config.Settings) CompileOutput {
 		// the default tail would be `MATCH,real-ip`, leaking overseas domains not in rs-gfw to direct real IPs
 		// (blocked -> ERR_CONNECTION_RESET). When any `oversea` policy exists, all non-real-ip (domestic/custom)
 		// domains receive Fake-IP and enter mihomo, where overseaCIDR rules and direct rules decide the exit.
-		if (dtTailDirect || s.WhitelistMode) && !(hasOversea && s.CoreMode == config.CoreModeRule && !s.WhitelistMode) {
+		if (dtTailDirect || whitelist) && !(hasOversea && s.CoreMode == config.CoreModeRule && !whitelist) {
 			fakeFilterRaw = append(fakeFilterRaw, "MATCH,real-ip")
 		} else {
 			fakeFilterRaw = append(fakeFilterRaw, "MATCH,fake-ip")
@@ -667,9 +831,9 @@ func Diagnose(s config.Settings, input string) (ruleText string, target string, 
 func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
 	v := strings.ToLower(strings.TrimSpace(input))
 	isIP := net.ParseIP(v) != nil
-	for _, d := range []string{"lan", "local", "localhost", "home.arpa", "internal"} {
+	for _, d := range builtinIntranetSuffixes {
 		if !isIP && (v == d || strings.HasSuffix(v, "."+d)) {
-			return DiagnoseResult{"DOMAIN-SUFFIX," + d + " (内网内置直连)", "DIRECT", false, true}
+			return DiagnoseResult{"DOMAIN-SUFFIX," + d + " (内网/保留域名直连)", "DIRECT", false, true}
 		}
 	}
 	if isIP {
@@ -681,7 +845,41 @@ func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
 			}
 		}
 	}
+	mode, whitelist, rawDT := effectiveRulePolicy(s)
+	ruleProxyTarget := s.ResolveProxyTarget(s.RuleProxyTarget)
+	if ruleProxyTarget == "" {
+		ruleProxyTarget = s.ResolveProxyTarget(rawDT)
+	}
+	if ruleProxyTarget == "" {
+		ruleProxyTarget = "DIRECT"
+	}
+	overrideProxyTarget := ruleProxyTarget
+	if !whitelist && rawDT != "" && rawDT != "DIRECT" && rawDT != "REJECT" {
+		overrideProxyTarget = rawDT
+	}
 	if !isIP {
+		directEntries := parseOverrideDomains(s.DirectOverrides)
+		proxyEntries := parseOverrideDomains(s.ProxyOverrides)
+		overrideRule := func(e overrideEntry, label, tgt string) DiagnoseResult {
+			kind := "DOMAIN-SUFFIX"
+			if e.Exact {
+				kind = "DOMAIN"
+			}
+			return DiagnoseResult{kind + "," + e.Dom + " (" + label + ")", tgt, tgt != "DIRECT" && tgt != "REJECT", true}
+		}
+		// Same precedence as Compile: exact direct -> exact proxy -> suffix direct -> suffix proxy.
+		if e, ok := matchExactOverride(directEntries, v); ok {
+			return overrideRule(e, "优先直连例外", "DIRECT")
+		}
+		if e, ok := matchExactOverride(proxyEntries, v); ok {
+			return overrideRule(e, "额外代理域名", overrideProxyTarget)
+		}
+		if e, ok := matchSuffixOverride(directEntries, v); ok {
+			return overrideRule(e, "优先直连例外", "DIRECT")
+		}
+		if e, ok := matchSuffixOverride(proxyEntries, v); ok {
+			return overrideRule(e, "额外代理域名", overrideProxyTarget)
+		}
 		for _, entry := range s.FakeIPFilter {
 			if matchFakeIPFilterEntry(entry, v) {
 				return DiagnoseResult{"Fake-IP 跳过清单: " + entry + " (返回真实 IP)", "DIRECT", false, true}
@@ -693,6 +891,13 @@ func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
 	}
 	if s.CoreMode == config.CoreModeGlobal {
 		return DiagnoseResult{"全局代理模式（非内网全部走隧道）", "PROXY", !isIP, true}
+	}
+	if !isIP && s.DirectGames {
+		for _, dom := range BuiltinGamesDomains() {
+			if v == dom || strings.HasSuffix(v, "."+dom) {
+				return DiagnoseResult{"DOMAIN-SUFFIX," + dom + " (游戏平台域名直连)", "DIRECT", false, true}
+			}
+		}
 	}
 	for _, r := range s.Rules {
 		if !r.Enabled {
@@ -740,7 +945,31 @@ func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
 			}
 		}
 	}
-	dt := s.DefaultTarget
+	if mode == "whitelist" {
+		if !isIP && !s.CommunityBuiltinOff {
+			for _, dom := range BuiltinCommunityProxyDomains() {
+				if v == dom || strings.HasSuffix(v, "."+dom) {
+					return DiagnoseResult{"DOMAIN-SUFFIX," + dom + " (内置社区代理列表)", ruleProxyTarget, ruleProxyTarget != "DIRECT" && ruleProxyTarget != "REJECT", true}
+				}
+			}
+		}
+		return DiagnoseResult{"白名单模式未命中代理规则（直连）", "DIRECT", false, false}
+	}
+	if mode == "outside" {
+		if !isIP {
+			for _, dom := range BuiltinChinaDirectDomains() {
+				if v == dom || strings.HasSuffix(v, "."+dom) {
+					return DiagnoseResult{"DOMAIN-SUFFIX," + dom + " (国内域名直连保护)", "DIRECT", false, true}
+				}
+			}
+		}
+		dt := rawDT
+		if dt == "" || dt == "DIRECT" || dt == "REJECT" {
+			dt = ruleProxyTarget
+		}
+		return DiagnoseResult{"MATCH (国内域名直连，其他代理)", dt, dt != "DIRECT" && dt != "REJECT", false}
+	}
+	dt := rawDT
 	if dt == "" {
 		dt = "DIRECT"
 	}

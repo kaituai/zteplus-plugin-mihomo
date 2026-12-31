@@ -391,6 +391,16 @@ func (a *App) handleFakeIPFlush(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Input string `json:"input"`
+		Draft *struct {
+			RulePolicyMode      string   `json:"rule_policy_mode"`
+			WhitelistMode       *bool    `json:"whitelist_mode"`
+			DefaultTarget       string   `json:"default_target"`
+			RuleProxyTarget     string   `json:"rule_proxy_target"`
+			DirectOverrides     []string `json:"direct_overrides"`
+			ProxyOverrides      []string `json:"proxy_overrides"`
+			DirectGames         *bool    `json:"direct_games"`
+			CommunityBuiltinOff *bool    `json:"community_builtin_off"`
+		} `json:"draft"`
 	}
 	if err := decodeJSON(r, 64<<10, &req); err != nil || strings.TrimSpace(req.Input) == "" {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请输入要测试的域名或 IP"))
@@ -409,8 +419,31 @@ func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.mu.RLock()
-	s := a.settings
+	s := a.settings.Clone()
 	a.mu.RUnlock()
+	if d := req.Draft; d != nil {
+		if d.WhitelistMode != nil {
+			s.WhitelistMode = *d.WhitelistMode
+		}
+		if strings.TrimSpace(d.RulePolicyMode) != "" {
+			s.RulePolicyMode = strings.TrimSpace(d.RulePolicyMode)
+		}
+		if strings.TrimSpace(d.DefaultTarget) != "" {
+			s.DefaultTarget = strings.TrimSpace(d.DefaultTarget)
+		}
+		if strings.TrimSpace(d.RuleProxyTarget) != "" {
+			s.RuleProxyTarget = strings.TrimSpace(d.RuleProxyTarget)
+		}
+		s.DirectOverrides = append([]string(nil), d.DirectOverrides...)
+		s.ProxyOverrides = append([]string(nil), d.ProxyOverrides...)
+		if d.DirectGames != nil {
+			s.DirectGames = *d.DirectGames
+		}
+		if d.CommunityBuiltinOff != nil {
+			s.CommunityBuiltinOff = *d.CommunityBuiltinOff
+		}
+		s.Normalize()
+	}
 
 	diag := rules.DiagnoseDetailed(s, input)
 	ruleText, target, fakeIP := diag.RuleText, diag.Target, diag.FakeIP
@@ -431,7 +464,7 @@ func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// If local rules didn't match explicitly, cross-check live DNS Fake-IP response to detect remote MRS rule-set hits.
-	if !diag.Matched && s.CoreMode == config.CoreModeRule && !looksLikeIP(input) {
+	if req.Draft == nil && !diag.Matched && s.CoreMode == config.CoreModeRule && !looksLikeIP(input) {
 		enabledProxyRS := []string{}
 		enabledDirectRS := []string{}
 		for _, rp := range s.RuleProviders {
@@ -1014,6 +1047,18 @@ func (a *App) handleProvidersHealthcheck(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -1031,6 +1076,11 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 		"fake_ip_filter":         a.settings.FakeIPFilter,
 		"direct_overrides":       a.settings.DirectOverrides,
 		"whitelist_mode":         a.settings.WhitelistMode,
+		"rule_policy_mode":       a.settings.RulePolicyMode,
+		"rule_proxy_target":      a.settings.RuleProxyTarget,
+		"proxy_overrides":        a.settings.ProxyOverrides,
+		"direct_games":           a.settings.DirectGames,
+		"community_builtin_off":  a.settings.CommunityBuiltinOff,
 		"builtin_fake_ip_filter": rules.BuiltinFakeIPFilterDomains(),
 		"lan_proxy_enabled":      a.settings.LANProxyEnabled,
 		"lan_proxy_port":         a.settings.LANProxyPort,
@@ -1057,6 +1107,11 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		FakeIPFilter      *[]string           `json:"fake_ip_filter"`
 		DirectOverrides   *[]string           `json:"direct_overrides"`
 		WhitelistMode     *bool               `json:"whitelist_mode"`
+		RulePolicyMode    *string             `json:"rule_policy_mode"`
+		RuleProxyTarget   *string             `json:"rule_proxy_target"`
+		ProxyOverrides    *[]string           `json:"proxy_overrides"`
+		DirectGames       *bool               `json:"direct_games"`
+		CommunityBuiltinOff *bool             `json:"community_builtin_off"`
 		LANProxyEnabled   *bool               `json:"lan_proxy_enabled"`
 		LANProxyPort      *int                `json:"lan_proxy_port"`
 		LANProxyUser      *string             `json:"lan_proxy_user"`
@@ -1106,6 +1161,45 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.WhitelistMode != nil && a.settings.WhitelistMode != *req.WhitelistMode {
 		a.settings.WhitelistMode = *req.WhitelistMode
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.RulePolicyMode != nil {
+		m := strings.ToLower(strings.TrimSpace(*req.RulePolicyMode))
+		if m != "" {
+			wantWL := m == "whitelist"
+			if a.settings.RulePolicyMode != m || a.settings.WhitelistMode != wantWL {
+				a.settings.RulePolicyMode = m
+				a.settings.WhitelistMode = wantWL
+				needReload = true
+				flushFakeIP = true
+			}
+		}
+	}
+	if req.RuleProxyTarget != nil {
+		t := strings.TrimSpace(*req.RuleProxyTarget)
+		if t != "" && a.settings.RuleProxyTarget != t {
+			a.settings.RuleProxyTarget = t
+			needReload = true
+			flushFakeIP = true
+		}
+	}
+	if req.ProxyOverrides != nil {
+		newPO := config.NormalizeDomainOverrideList(*req.ProxyOverrides, 512)
+		oldPO := config.NormalizeDomainOverrideList(a.settings.ProxyOverrides, 512)
+		if !stringSlicesEqual(newPO, oldPO) {
+			a.settings.ProxyOverrides = *req.ProxyOverrides
+			needReload = true
+			flushFakeIP = true
+		}
+	}
+	if req.DirectGames != nil && a.settings.DirectGames != *req.DirectGames {
+		a.settings.DirectGames = *req.DirectGames
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.CommunityBuiltinOff != nil && a.settings.CommunityBuiltinOff != *req.CommunityBuiltinOff {
+		a.settings.CommunityBuiltinOff = *req.CommunityBuiltinOff
 		needReload = true
 		flushFakeIP = true
 	}

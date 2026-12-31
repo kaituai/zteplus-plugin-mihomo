@@ -315,15 +315,17 @@
     <!-- 4. 分流规则（优先级链路 + 兜底策略置顶 + 自定义规则 + 场景分流 + 远程 MRS 规则库） -->
     <section id="tab-rules" class="stack" style="display:none">
 
-      <!-- 分流模式与优先直连例外独立模块（参考岚路规则模式） -->
+      <!-- 分流模式与自定义域名规则独立模块 -->
       <div class="card">
         <div class="card-head" style="margin-bottom:10px">
           <div>
-            <div class="row" style="gap:8px">
+            <div class="row wrap" style="gap:8px">
               <h2 class="m0">分流模式</h2>
-              <span class="badge blue" id="rulePolicyModeBadge">社区白名单·其它直连</span>
+              <span class="badge blue" id="rulePolicyModeBadge">默认规则分流</span>
+              <span class="badge muted" id="rulePolicyBuiltinBadge" style="display:none">内置社区代理列表</span>
+              <span class="badge muted" id="rulePolicyGamesBadge" style="display:none">游戏平台直连</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0" id="rulePolicyModeDesc">国内库与优先直连名单直连，命中社区代理列表或自定义代理规则时代理，未命中直连。</p>
+            <p class="muted sm" style="margin:4px 0 0" id="rulePolicyModeDesc">按自定义规则、场景与规则库逐条匹配，未命中走兜底策略；直连例外与额外代理始终优先生效。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn primary" id="btnOpenRulePolicyModal">规则模式与直连例外设置</button>
@@ -331,8 +333,10 @@
         </div>
         <div class="row wrap" style="gap:10px;align-items:center">
           <span class="src-pill">优先直连例外 <strong id="rulePolicyExceptCount">0</strong> 条</span>
+          <span class="src-pill">额外代理域名 <strong id="rulePolicyProxyCount">0</strong> 条</span>
           <span class="mini-muted" id="rulePolicyExceptPreview">未配置例外域名</span>
         </div>
+        <div class="mini-muted" id="rulePolicyProxyPreview" style="margin-top:4px"></div>
       </div>
 
       <!-- 规则生效优先级总览 + 兜底策略 + 一键清 Fake-IP -->
@@ -340,7 +344,9 @@
         <div class="priority-bar mb12">
           <span class="prio-step locked">内网私网直连</span>
           <span class="prio-arrow">→</span>
-          <span class="prio-step locked">优先直连例外</span>
+          <span class="prio-step locked">直连例外/额外代理</span>
+          <span class="prio-arrow">→</span>
+          <span class="prio-step">游戏平台直连</span>
           <span class="prio-arrow">→</span>
           <span class="prio-step">设备策略/直连规则</span>
           <span class="prio-arrow">→</span>
@@ -882,38 +888,73 @@
   <!-- 分流模式与优先直连例外弹窗（位于分流规则模块） -->
   <div id="src-rulePolicyModal" style="display:none">
     <div>
-      <div class="hint blue mb12">参考「岚路」社区分流模式设计：直连例外（指定直连域名）优先级最高，先于任何设备代理策略与代理规则库生效。</div>
-      <div style="display:grid;gap:10px;margin-bottom:14px">
-        <label class="rp-mode-card" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
+      <div class="hint blue mb12">保留域名、私有域名与内网网段始终直连；直连例外、额外代理与自定义域名规则优先于设备策略和规则库生效。精确规则（前缀 =）优先于后缀规则，同名时直连优先。</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:12px">
+        <label class="rp-mode-card" data-rpmode="whitelist" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
           <input type="radio" name="rpPolicyMode" value="whitelist" style="margin-top:3px">
           <span>
-            <strong style="display:block;margin-bottom:3px">社区代理列表，其他直连（白名单模式）</strong>
-            <span class="mini-muted">只有命中远程代理规则库（如 GFW 翻墙名单）或自定义代理规则的域名才走代理；未命中域名一律返回真实 IP 直连（保留家庭住宅 IP 与 FFE 满速），最适合本机同时运行其它代理软件的场景。</span>
+            <strong style="display:block;margin-bottom:3px">社区代理列表，其他直连</strong>
+            <span class="mini-muted">仅命中代理规则库、内置社区列表或「额外代理」的域名走代理；未命中一律真实 IP 直连（保留住宅 IP 与 FFE 满速），适合本机同时运行其它代理软件。</span>
           </span>
         </label>
-        <label class="rp-mode-card" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
+        <label class="rp-mode-card" data-rpmode="outside" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
           <input type="radio" name="rpPolicyMode" value="outside" style="margin-top:3px">
           <span>
-            <strong style="display:block;margin-bottom:3px">国内域名直连，其他代理（黑名单兜底代理）</strong>
-            <span class="mini-muted">命中直连保护、国内直连规则与「优先直连域名」的目标直连，其余未命中域名默认走兜底代理分组（若选此项建议同时启用「中国大陆域名直连 (CN)」规则库）。</span>
+            <strong style="display:block;margin-bottom:3px">国内域名直连，其他代理</strong>
+            <span class="mini-muted">命中直连例外、国内域名库（CN）与内置国内直连保护的目标直连，其余未命中域名默认走兜底代理分组。</span>
           </span>
         </label>
-        <label class="rp-mode-card" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
+        <label class="rp-mode-card" data-rpmode="custom" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
           <input type="radio" name="rpPolicyMode" value="custom" style="margin-top:3px">
           <span>
-            <strong style="display:block;margin-bottom:3px">默认规则分流，保留直连例外（自定义兜底）</strong>
-            <span class="mini-muted">按下方规则与规则库匹配，未命中规则的目标走下方选择的兜底策略；优先直连例外仍高于一切规则生效。</span>
+            <strong style="display:block;margin-bottom:3px">默认规则分流，保留直连例外</strong>
+            <span class="mini-muted">按自定义规则、场景与规则库逐条匹配，未命中走下方兜底策略；直连例外与额外代理仍高于一切规则生效。</span>
           </span>
         </label>
       </div>
-      <label class="fld">
-        <span class="fld-head">优先直连域名（直连例外名单） <small>每行一条后缀域名，支持 # 注释</small></span>
-        <textarea id="txtRulePolicyExcept" class="mono" rows="5" placeholder="yue.to&#10;example.com&#10;huahaiyun.online"></textarea>
-      </label>
-      <label class="fld">
-        <span class="fld-head">兜底策略（未命中任何规则时的去向）</span>
-        <select id="rpPolicyDefaultSel"></select>
-      </label>
+      <div class="row wrap" style="gap:14px;margin-bottom:12px">
+        <label id="rpCommunityBuiltinRow" class="row" style="gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="rpCommunityBuiltin"><span>启用内置社区代理列表（离线可用，无需先开远程规则库）</span></label>
+        <label class="row" style="gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="rpDirectGames"><span>游戏平台域名直连（Steam / Epic / 战网 / 主机）</span></label>
+      </div>
+      <div class="flex-2-form" style="margin-bottom:6px">
+        <label class="fld">
+          <span class="fld-head">额外代理域名 <small style="white-space:normal">强制走代理；= 表示精确匹配</small></span>
+          <textarea id="txtRulePolicyProxy" class="mono" rows="6" spellcheck="false" placeholder="example.com&#10;=api.example.com"></textarea>
+        </label>
+        <label class="fld">
+          <span class="fld-head">指定直连域名（直连例外） <small style="white-space:normal">优先级最高；= 表示精确匹配</small></span>
+          <textarea id="txtRulePolicyExcept" class="mono" rows="6" spellcheck="false" placeholder="yue.to&#10;example.com"></textarea>
+        </label>
+      </div>
+      <div class="mini-muted" style="margin-bottom:12px">每行一个域名（也支持空格或逗号分隔），默认包含其子域名；前缀 = 表示仅精确匹配。精确规则优先于后缀规则，同名时直连优先；保留域名与私有域名始终直连。</div>
+      <div class="row wrap" style="gap:10px;margin-bottom:8px;align-items:flex-end">
+        <label class="fld" style="flex:0 0 170px;margin:0">
+          <span class="fld-head">导入本地规则集到</span>
+          <select id="rulePolicyFileTarget">
+            <option value="proxy">额外代理域名</option>
+            <option value="except">指定直连域名</option>
+          </select>
+        </label>
+        <label class="fld" style="flex:1 1 220px;margin:0">
+          <span class="fld-head">选择规则文件 <small style="white-space:normal">支持 .list / .txt / .yaml，最大 512 KiB</small></span>
+          <input type="file" id="rulePolicyFile" accept=".list,.txt,.yaml,.yml">
+        </label>
+      </div>
+      <div id="rulePolicyFileResult" class="mini-muted" style="margin:0 0 12px"></div>
+      <div class="row wrap" style="gap:8px;margin-bottom:8px;align-items:flex-end">
+        <label class="fld" style="flex:1 1 240px;margin:0">
+          <span class="fld-head">测试域名或 IP 匹配 <small style="white-space:normal">按当前表单内容模拟，不保存</small></span>
+          <input type="text" id="rulePolicyTestInput" placeholder="例如 yue.to 或 chatgpt.com" spellcheck="false" autocomplete="off">
+        </label>
+        <button type="button" class="btn" id="btnRulePolicyTest">测试匹配</button>
+      </div>
+      <div id="rulePolicyTestResult" class="mini-muted" style="margin:0 0 12px"></div>
+      <div style="margin-bottom:12px">
+        <label class="fld" style="margin:0">
+          <span class="fld-head" id="rpPolicyTargetLabel">出口分组</span>
+          <select id="rpPolicyDefaultSel"></select>
+        </label>
+      </div>
       <div class="actions between">
         <span class="mini-muted">保存后立即热生效并自动清理 Fake-IP 缓存</span>
         <div class="row" style="gap:8px">

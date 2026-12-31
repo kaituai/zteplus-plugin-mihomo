@@ -1025,38 +1025,87 @@
     }).catch(function (e) { MH.toast(e.message, 'err'); });
   }
 
-  // ---------------------------------------------------------------- 分流模式与优先直连例外模块（参考岚路）
-  var lastRulePolicyState = { mode: 'custom', whitelist: false, target: 'DIRECT', overrides: [] };
+  // ---------------------------------------------------------------- 分流模式与自定义域名规则模块
+  var lastRulePolicyState = {
+    mode: 'custom', whitelist: false, target: 'DIRECT', coreMode: 'rule',
+    ruleProxyTarget: 'PROXY', directOverrides: [], proxyOverrides: [],
+    directGames: false, communityBuiltinOff: false
+  };
 
-  function renderRulePolicyModule(cs, ov) {
-    var coreMode = (ov && ov.core_mode) || 'rule';
-    var target = (cs && cs.default_target) || state.defaultTarget || 'DIRECT';
-    var wl = !!(cs && cs.whitelist_mode) && coreMode === 'rule';
-    var overs = (cs && cs.direct_overrides) || [];
-    var m = 'custom';
-    if (coreMode === 'rule' && wl) m = 'whitelist';
-    else if (coreMode === 'rule' && target !== 'DIRECT' && target !== 'REJECT') m = 'outside';
-    lastRulePolicyState = { mode: m, whitelist: wl, target: target, coreMode: coreMode, overrides: overs.slice() };
+  function proxyGroupNames() {
+    var gs = (state.groupNames || []).filter(function (g) {
+      return g && g !== 'DIRECT' && g !== 'REJECT' && g !== 'GLOBAL';
+    });
+    if (!gs.length) gs = ['PROXY'];
+    return gs;
+  }
 
-    var badge = $('rulePolicyModeBadge');
-    var desc = $('rulePolicyModeDesc');
-    if (coreMode === 'global') {
-      if (badge) badge.textContent = '全局代理模式（内核总开关）';
-      if (desc) desc.textContent = '当前处于全局代理模式（顶部已切换为全局），优先直连例外仍会保留直连；切换回规则分流后可使用白名单/黑名单模式。';
-    } else if (m === 'whitelist') {
-      if (badge) badge.textContent = '社区代理列表，其他直连（白名单）';
-      if (desc) desc.textContent = '仅代理命中规则库或自定义代理规则的域名，未命中域名一律真实 IP 直连（保留家庭住宅 IP 与 FFE 满速）。';
-    } else if (m === 'outside') {
-      if (badge) badge.textContent = '国内域名直连，其他代理';
-      if (desc) desc.textContent = '命中直连保护与优先直连例外的目标直连，其余未命中目标默认走「' + target + '」代理。';
-    } else {
-      if (badge) badge.textContent = coreMode === 'direct' ? '直连模式（分流已关闭）' : '默认规则分流，保留直连例外';
-      if (desc) desc.textContent = '按自定义规则、场景与规则库逐条匹配，未命中走兜底「' + target + '」；优先直连例外始终优先生效。';
+  function isValidOverrideDomain(d) {
+    if (!d || d.length < 3 || d.length > 253 || d.indexOf('.') < 0) return false;
+    if (/^[0-9.]+$/.test(d)) return false;
+    return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(d);
+  }
+
+  function parseOverrideText(raw) {
+    var out = [];
+    var seen = {};
+    var invalid = [];
+    function pushTok(exact, tok) {
+      tok = String(tok || '').trim().toLowerCase();
+      tok = tok.replace(/^\+\./, '').replace(/^\*\./, '').replace(/^\./, '').replace(/\.$/, '');
+      if (!isValidOverrideDomain(tok)) { invalid.push(tok || '(空)'); return; }
+      var key = (exact ? '=' : '') + tok;
+      if (!seen[key]) { seen[key] = true; out.push(key); }
     }
-    if ($('rulePolicyExceptCount')) $('rulePolicyExceptCount').textContent = String(overs.length);
-    if ($('rulePolicyExceptPreview')) {
-      $('rulePolicyExceptPreview').textContent = overs.length ? overs.slice(0, 6).join('、') + (overs.length > 6 ? ' …' : '') : '未配置例外域名';
-    }
+    String(raw || '').split(/\r?\n/).forEach(function (line) {
+      line = line.trim();
+      if (!line || line.charAt(0) === '#') return;
+      var hi = line.indexOf(' #');
+      if (hi >= 0) line = line.slice(0, hi).trim();
+      var comma = line.indexOf(',');
+      if (comma > 0) {
+        var head = line.slice(0, comma).trim().toUpperCase();
+        if (head === 'DOMAIN' || head === 'DOMAIN-SUFFIX') {
+          var rest = line.slice(comma + 1).trim();
+          var next = rest.indexOf(',');
+          if (next >= 0) rest = rest.slice(0, next).trim();
+          pushTok(head === 'DOMAIN', rest);
+          return;
+        }
+      }
+      line.split(/[\s,，]+/).forEach(function (tok) {
+        tok = tok.trim().toLowerCase();
+        if (!tok || tok.charAt(0) === '#') return;
+        var exact = false;
+        if (tok.indexOf('=') === 0) { exact = true; tok = tok.slice(1); }
+        pushTok(exact, tok);
+      });
+    });
+    return { list: out, invalid: invalid };
+  }
+
+  function parseRuleFileText(text) {
+    var added = [];
+    var skipped = 0;
+    String(text || '').split(/\r?\n/).forEach(function (raw) {
+      raw = raw.trim();
+      if (!raw || /^#/.test(raw) || /^payload:/i.test(raw)) return;
+      raw = raw.replace(/^-\s+/, '').replace(/^['"]|['"]$/g, '').trim();
+      if (!raw) return;
+      var parts = raw.split(',').map(function (v) { return v.trim(); });
+      var type = '', dom = '';
+      if (parts.length >= 2) {
+        type = parts[0].toUpperCase();
+        if (type !== 'DOMAIN' && type !== 'DOMAIN-SUFFIX') { skipped++; return; }
+        dom = parts[1];
+      } else {
+        dom = parts[0];
+      }
+      dom = String(dom || '').toLowerCase().replace(/^(?:\+|\*)\./, '').replace(/^\./, '').replace(/\.$/, '');
+      if (!isValidOverrideDomain(dom)) { skipped++; return; }
+      added.push((type === 'DOMAIN' ? '=' : '') + dom);
+    });
+    return { added: added, skipped: skipped };
   }
 
   function policyModeRadios() {
@@ -1069,56 +1118,292 @@
     return list;
   }
 
+  function buildTargetOptions(includeDirect, includeReject) {
+    var html = '';
+    if (includeDirect) html += '<option value="DIRECT">直连 (DIRECT)</option>';
+    proxyGroupNames().forEach(function (g) {
+      html += '<option value="' + esc(g) + '">' + esc(g) + '</option>';
+    });
+    if (includeReject) html += '<option value="REJECT">拦截 (REJECT)</option>';
+    return html;
+  }
+
+  function renderRulePolicyModule(cs, ov) {
+    var coreMode = (ov && ov.core_mode) || 'rule';
+    var target = (cs && cs.default_target) || state.defaultTarget || 'DIRECT';
+    var mode = (cs && cs.rule_policy_mode) || '';
+    var wl = !!(cs && cs.whitelist_mode) && coreMode === 'rule';
+    if (wl) mode = 'whitelist';
+    if (!mode) {
+      if (target !== 'DIRECT' && target !== 'REJECT') mode = 'outside';
+      else mode = 'custom';
+    }
+    var overs = (cs && cs.direct_overrides) || [];
+    var povers = (cs && cs.proxy_overrides) || [];
+    var dg = !!(cs && cs.direct_games);
+    var builtinOff = !!(cs && cs.community_builtin_off);
+    var rpt = (cs && cs.rule_proxy_target) || 'PROXY';
+    lastRulePolicyState = {
+      mode: mode, whitelist: wl, target: target, coreMode: coreMode,
+      ruleProxyTarget: rpt, directOverrides: overs.slice(), proxyOverrides: povers.slice(),
+      directGames: dg, communityBuiltinOff: builtinOff
+    };
+
+    var badge = $('rulePolicyModeBadge');
+    var desc = $('rulePolicyModeDesc');
+    if (coreMode === 'global') {
+      if (badge) badge.textContent = '全局代理模式（内核总开关）';
+      if (desc) desc.textContent = '当前处于全局代理模式（顶部已切换为全局），直连例外仍会保留直连；切换回规则分流后可使用分流模式与额外代理。';
+    } else if (coreMode === 'direct') {
+      if (badge) badge.textContent = '直连模式（分流已关闭）';
+      if (desc) desc.textContent = '当前处于直连模式（代理总开关已关闭），保存分流设置时会自动切回规则分流。';
+    } else if (mode === 'whitelist') {
+      if (badge) badge.textContent = '社区代理列表，其他直连';
+      if (desc) desc.textContent = '仅命中代理规则库、内置社区列表或「额外代理」的域名走代理（出口 ' + rpt + '）；未命中一律真实 IP 直连，保留住宅 IP 与 FFE 满速。';
+    } else if (mode === 'outside') {
+      if (badge) badge.textContent = '国内域名直连，其他代理';
+      if (desc) desc.textContent = '命中直连例外、国内域名库与内置国内直连保护的目标直连，其余未命中目标默认走兜底「' + target + '」。';
+    } else {
+      if (badge) badge.textContent = '默认规则分流，保留直连例外';
+      if (desc) desc.textContent = '按自定义规则、场景与规则库逐条匹配，未命中走兜底「' + target + '」；直连例外与额外代理始终优先生效。';
+    }
+    var bBadge = $('rulePolicyBuiltinBadge');
+    if (bBadge) {
+      if (mode === 'whitelist' && !builtinOff) { bBadge.style.display = ''; bBadge.textContent = '内置社区代理列表已启用'; }
+      else { bBadge.style.display = 'none'; }
+    }
+    var gBadge = $('rulePolicyGamesBadge');
+    if (gBadge) {
+      if (dg) { gBadge.style.display = ''; gBadge.textContent = '游戏平台直连'; }
+      else { gBadge.style.display = 'none'; }
+    }
+    if ($('rulePolicyExceptCount')) $('rulePolicyExceptCount').textContent = String(overs.length);
+    if ($('rulePolicyProxyCount')) $('rulePolicyProxyCount').textContent = String(povers.length);
+    if ($('rulePolicyExceptPreview')) {
+      $('rulePolicyExceptPreview').textContent = overs.length ? '直连：' + overs.slice(0, 5).join('、') + (overs.length > 5 ? ' …' : '') : '未配置例外域名';
+    }
+    if ($('rulePolicyProxyPreview')) {
+      $('rulePolicyProxyPreview').textContent = povers.length ? '额外代理：' + povers.slice(0, 5).join('、') + (povers.length > 5 ? ' …' : '') : '';
+    }
+  }
+
+  function updatePolicyModalFields() {
+    var radios = policyModeRadios();
+    var mode = 'custom';
+    radios.forEach(function (r) { if (r.checked) mode = r.value; });
+    radios.forEach(function (r) {
+      var card = r.closest ? r.closest('.rp-mode-card') : null;
+      if (card) {
+        card.style.borderColor = r.checked ? 'var(--primary)' : 'var(--border)';
+        card.style.background = r.checked ? 'var(--primary-soft)' : '';
+      }
+    });
+    var cbRow = $('rpCommunityBuiltinRow');
+    if (cbRow) cbRow.style.display = (mode === 'whitelist') ? '' : 'none';
+    var sel = $('rpPolicyDefaultSel');
+    var lbl = $('rpPolicyTargetLabel');
+    if (sel && lbl) {
+      var groups = proxyGroupNames();
+      var optsHtml = '';
+      var cur = '';
+      if (mode === 'whitelist') {
+        lbl.textContent = '命中代理规则时的出口分组（未命中一律直连）';
+        optsHtml = buildTargetOptions(false, false);
+        cur = lastRulePolicyState.ruleProxyTarget || 'PROXY';
+        if (groups.indexOf(cur) < 0) cur = groups[0];
+      } else if (mode === 'outside') {
+        lbl.textContent = '兜底代理分组（国内域名直连，其余走此分组）';
+        optsHtml = buildTargetOptions(false, false);
+        cur = lastRulePolicyState.target;
+        if (!cur || cur === 'DIRECT' || cur === 'REJECT' || groups.indexOf(cur) < 0) cur = lastRulePolicyState.ruleProxyTarget || 'PROXY';
+        if (groups.indexOf(cur) < 0) cur = groups[0];
+      } else {
+        lbl.textContent = '兜底策略（未命中规则时的最终去向）';
+        optsHtml = buildTargetOptions(true, true);
+        cur = lastRulePolicyState.target || 'DIRECT';
+        if (cur !== 'DIRECT' && cur !== 'REJECT' && groups.indexOf(cur) < 0) cur = 'DIRECT';
+      }
+      sel.innerHTML = optsHtml;
+      sel.value = cur;
+      if (MH.syncDialogSelects) MH.syncDialogSelects();
+    }
+  }
+
+  function collectRulePolicyForm(validate) {
+    var chosen = 'custom';
+    policyModeRadios().forEach(function (r) { if (r.checked) chosen = r.value; });
+    var directParsed = parseOverrideText($('txtRulePolicyExcept') ? $('txtRulePolicyExcept').value : '');
+    var proxyParsed = parseOverrideText($('txtRulePolicyProxy') ? $('txtRulePolicyProxy').value : '');
+    if (validate) {
+      if (directParsed.invalid.length) return { error: '指定直连域名格式无效：' + directParsed.invalid[0] };
+      if (proxyParsed.invalid.length) return { error: '额外代理域名格式无效：' + proxyParsed.invalid[0] };
+    }
+    var selVal = ($('rpPolicyDefaultSel') && $('rpPolicyDefaultSel').value) || '';
+    var groups = proxyGroupNames();
+    var defaultTarget = selVal;
+    var ruleProxyTarget = lastRulePolicyState.ruleProxyTarget || 'PROXY';
+    if (chosen === 'whitelist') {
+      defaultTarget = 'DIRECT';
+      ruleProxyTarget = (selVal && groups.indexOf(selVal) >= 0) ? selVal : (groups.indexOf('PROXY') >= 0 ? 'PROXY' : groups[0]);
+    } else if (chosen === 'outside') {
+      if (!defaultTarget || defaultTarget === 'DIRECT' || defaultTarget === 'REJECT' || groups.indexOf(defaultTarget) < 0) {
+        defaultTarget = groups.indexOf('PROXY') >= 0 ? 'PROXY' : groups[0];
+      }
+      ruleProxyTarget = defaultTarget;
+    } else {
+      if (!defaultTarget) defaultTarget = 'DIRECT';
+      if (defaultTarget !== 'DIRECT' && defaultTarget !== 'REJECT' && groups.indexOf(defaultTarget) >= 0) {
+        ruleProxyTarget = defaultTarget;
+      } else {
+        ruleProxyTarget = groups.indexOf('PROXY') >= 0 ? 'PROXY' : groups[0];
+      }
+    }
+    var cb = $('rpCommunityBuiltin');
+    var dg = $('rpDirectGames');
+    var draft = {
+      rule_policy_mode: chosen,
+      whitelist_mode: chosen === 'whitelist',
+      default_target: defaultTarget,
+      rule_proxy_target: ruleProxyTarget,
+      direct_overrides: directParsed.list,
+      proxy_overrides: proxyParsed.list,
+      direct_games: !!(dg && dg.checked),
+      community_builtin_off: !(cb && cb.checked)
+    };
+    return {
+      draft: draft, mode: chosen, defaultTarget: defaultTarget,
+      ruleProxyTarget: ruleProxyTarget, directOverrides: directParsed.list, proxyOverrides: proxyParsed.list
+    };
+  }
+
   function openRulePolicyModal() {
-    MH.api('api/core-settings').then(function (cs) {
-      return Promise.all([Promise.resolve(cs), MH.ensureGroupNames ? MH.ensureGroupNames() : Promise.resolve()]).then(function () {
-        var sel = $('rpPolicyDefaultSel');
-        MH.fillTargets(sel, lastRulePolicyState.target || cs.default_target || 'DIRECT', true);
-        sel.value = cs.default_target || state.defaultTarget || 'DIRECT';
-        var m = lastRulePolicyState.mode || 'custom';
-        Array.prototype.forEach.call(policyModeRadios(), function (r) {
-          r.checked = (r.value === m);
-        });
-        if ($('txtRulePolicyExcept')) $('txtRulePolicyExcept').value = (cs.direct_overrides || []).join('\n');
-        MH.openHostModal('rulePolicyModal', '规则模式与优先直连例外设置', false);
+    Promise.all([
+      MH.api('api/core-settings'),
+      MH.ensureGroupNames ? MH.ensureGroupNames() : Promise.resolve(),
+      MH.api('api/overview').catch(function () { return null; })
+    ]).then(function (res) {
+      var cs = res[0] || {};
+      var ov = res[2] || {};
+      var coreMode = (ov && ov.core_mode) || lastRulePolicyState.coreMode || 'rule';
+      var mode = cs.rule_policy_mode || '';
+      if (cs.whitelist_mode) mode = 'whitelist';
+      if (!mode) {
+        if (cs.default_target && cs.default_target !== 'DIRECT' && cs.default_target !== 'REJECT') mode = 'outside';
+        else mode = 'custom';
+      }
+      lastRulePolicyState = {
+        mode: mode,
+        whitelist: mode === 'whitelist',
+        target: cs.default_target || state.defaultTarget || 'DIRECT',
+        coreMode: coreMode,
+        ruleProxyTarget: cs.rule_proxy_target || 'PROXY',
+        directOverrides: (cs.direct_overrides || []).slice(),
+        proxyOverrides: (cs.proxy_overrides || []).slice(),
+        directGames: !!cs.direct_games,
+        communityBuiltinOff: !!cs.community_builtin_off
+      };
+      policyModeRadios().forEach(function (r) {
+        r.checked = (r.value === mode);
+        r.onchange = updatePolicyModalFields;
       });
+      if ($('txtRulePolicyProxy')) $('txtRulePolicyProxy').value = lastRulePolicyState.proxyOverrides.join('\n');
+      if ($('txtRulePolicyExcept')) $('txtRulePolicyExcept').value = lastRulePolicyState.directOverrides.join('\n');
+      if ($('rpCommunityBuiltin')) $('rpCommunityBuiltin').checked = !lastRulePolicyState.communityBuiltinOff;
+      if ($('rpDirectGames')) $('rpDirectGames').checked = lastRulePolicyState.directGames;
+      if ($('rulePolicyFileResult')) $('rulePolicyFileResult').textContent = '';
+      if ($('rulePolicyTestResult')) $('rulePolicyTestResult').innerHTML = '';
+      if ($('rulePolicyTestInput')) $('rulePolicyTestInput').value = '';
+      if ($('rulePolicyFile')) $('rulePolicyFile').value = '';
+      updatePolicyModalFields();
+      MH.openHostModal('rulePolicyModal', '规则模式与优先直连例外设置', true);
     }).catch(function (e) { MH.toast('读取分流模式失败：' + e.message, 'err'); });
   }
 
   function bindRulePolicyModule() {
     if ($('btnOpenRulePolicyModal')) $('btnOpenRulePolicyModal').onclick = openRulePolicyModal;
     if ($('btnCancelRulePolicy')) $('btnCancelRulePolicy').onclick = function () { MH.closeHostModal('rulePolicyModal'); };
-    if ($('btnSaveRulePolicy')) {
-      $('btnSaveRulePolicy').onclick = function () {
-        var btn = $('btnSaveRulePolicy');
-        var chosen = 'custom';
-        Array.prototype.forEach.call(policyModeRadios(), function (r) { if (r.checked) chosen = r.value; });
-        var raw = ($('txtRulePolicyExcept') && $('txtRulePolicyExcept').value) || '';
-        var overs = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s && s.indexOf('#') !== 0; });
-        var target = ($('rpPolicyDefaultSel') && $('rpPolicyDefaultSel').value) || 'DIRECT';
-        var wl = (chosen === 'whitelist');
-        // Outside (blacklist) mode uses PROXY default unless user picked a specific proxy group.
-        if (chosen === 'outside' && (target === 'DIRECT' || target === 'REJECT')) target = 'PROXY';
-        if (chosen === 'whitelist' || chosen === 'outside') target = (chosen === 'whitelist') ? 'DIRECT' : target;
+    policyModeRadios().forEach(function (r) { r.onchange = updatePolicyModalFields; });
 
-        MH.setBtnLoading(btn, true, '应用中');
+    var fileInput = $('rulePolicyFile');
+    if (fileInput) {
+      fileInput.onchange = function () {
+        var f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        if (f.size > 512 * 1024) { MH.toast('规则文件超过 512 KiB', 'err'); fileInput.value = ''; return; }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var parsed = parseRuleFileText(String(reader.result || ''));
+          var targetKey = ($('rulePolicyFileTarget') && $('rulePolicyFileTarget').value) === 'except' ? 'except' : 'proxy';
+          var ta = $(targetKey === 'except' ? 'txtRulePolicyExcept' : 'txtRulePolicyProxy');
+          var before = parseOverrideText(ta ? ta.value : '').list;
+          var merged = before.slice();
+          var seen = {};
+          before.forEach(function (x) { seen[x] = true; });
+          var addedCount = 0;
+          parsed.added.forEach(function (x) { if (!seen[x]) { seen[x] = true; merged.push(x); addedCount++; } });
+          if (ta) ta.value = merged.join('\n');
+          if ($('rulePolicyFileResult')) {
+            $('rulePolicyFileResult').textContent = '已导入到「' + (targetKey === 'except' ? '指定直连域名' : '额外代理域名') + '」：新增 ' + addedCount + ' 条，跳过 ' + parsed.skipped + ' 条（尚未保存）';
+          }
+          fileInput.value = '';
+        };
+        reader.readAsText(f);
+      };
+    }
+
+    var btnTest = $('btnRulePolicyTest');
+    if (btnTest) {
+      btnTest.onclick = function () {
+        var input = ($('rulePolicyTestInput') && $('rulePolicyTestInput').value || '').trim();
+        if (!input) { MH.toast('请输入要测试的域名或 IP', 'warn'); return; }
+        var form = collectRulePolicyForm(false);
+        var resBox = $('rulePolicyTestResult');
+        if (resBox) resBox.textContent = '正在测试…';
+        MH.setBtnLoading(btnTest, true, '测试中');
+        MH.api('api/diagnose', { input: input, draft: form.draft }).then(function (r) {
+          if (!resBox) return;
+          var badge = r.rejected
+            ? '<b>拦截 (REJECT)</b>'
+            : (r.proxied ? '<b>走代理 → ' + esc(r.target || '') + '</b>' : '<b style="color:var(--green)">直连 (DIRECT)</b>');
+          resBox.innerHTML = badge + ' · 命中：' + esc(r.rule || '') + (r.dns_info ? ' · DNS: ' + esc(r.dns_info) : '');
+        }).catch(function (e) {
+          if (resBox) resBox.textContent = '测试失败：' + e.message;
+        }).finally(function () { MH.setBtnLoading(btnTest, false); });
+      };
+    }
+
+    var btnSave = $('btnSaveRulePolicy');
+    if (btnSave) {
+      btnSave.onclick = function () {
+        var form = collectRulePolicyForm(true);
+        if (form.error) { MH.toast(form.error, 'err'); return; }
+        MH.setBtnLoading(btnSave, true, '应用中');
         var chain = Promise.resolve();
         if (lastRulePolicyState.coreMode && lastRulePolicyState.coreMode !== 'rule') {
-          // Ensure kernel is in rule mode so rule-based policies apply.
           chain = chain.then(function () { return MH.api('api/mode', { mode: 'rule' }); });
         }
         chain = chain.then(function () {
-          return MH.api('api/core-settings', { whitelist_mode: wl, default_target: target, direct_overrides: overs });
+          return MH.api('api/core-settings', form.draft);
         }).then(function () {
-          state.defaultTarget = target;
+          if (form.mode === 'outside' && !hasEnabledCNRuleSet() && state.ruleProviders &&
+              state.ruleProviders.some(function (rp) { return rp.id === 'rs-cn'; })) {
+            return MH.api('api/rule-provider/edit', { id: 'rs-cn', enabled: true, target: 'DIRECT' }).catch(function () { return null; });
+          }
+          return null;
+        }).then(function () {
+          state.defaultTarget = form.defaultTarget;
           MH.closeHostModal('rulePolicyModal');
-          MH.toast('分流模式与优先直连设置已保存并生效', 'ok');
+          MH.toast('分流模式与自定义域名规则已保存并生效', 'ok');
+          if (form.mode === 'whitelist' && form.draft.community_builtin_off && state.ruleProviders &&
+              !state.ruleProviders.some(function (rp) { return rp.enabled && rp.target !== 'DIRECT' && rp.target !== 'REJECT'; })) {
+            MH.toast('提示：已关闭内置社区代理列表且未启用任何代理规则库，白名单模式下仅自定义代理规则会走代理', 'warn');
+          }
           if (MH.refreshOverview) MH.refreshOverview();
           if (MH.loadRules) MH.loadRules();
         }).catch(function (e) {
           MH.toast('保存失败：' + e.message, 'err');
         }).finally(function () {
-          MH.setBtnLoading(btn, false);
+          MH.setBtnLoading(btnSave, false);
         });
       };
     }

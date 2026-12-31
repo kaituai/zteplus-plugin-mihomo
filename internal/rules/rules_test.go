@@ -268,3 +268,163 @@ func TestDirectOverridesAndWhitelistMode(t *testing.T) {
 		t.Fatalf("user DIRECT rule must precede device global proxy rule: userDir=%d globalDev=%d", iUserDir, iGlobalDev)
 	}
 }
+
+func TestOverrideListsExactSuffixPriority(t *testing.T) {
+	s := config.Default()
+	s.RulePolicyMode = "custom"
+	s.DefaultTarget = "DIRECT"
+	s.RuleProxyTarget = "PROXY"
+	s.DirectOverrides = []string{"example.com", "=api.example.com"}
+	s.ProxyOverrides = []string{"=api.example.com", "=sub.example.com", "extra.org", "example.com"}
+	s.Normalize()
+	if len(s.ProxyOverrides) != 2 {
+		t.Fatalf("expected proxy overrides deduped against direct (direct wins), got %v", s.ProxyOverrides)
+	}
+	out := Compile(s)
+	idxOf := func(needle string) int {
+		for i, r := range out.MihomoRules {
+			if r == needle {
+				return i
+			}
+		}
+		return -1
+	}
+	iDirExact := idxOf("DOMAIN,api.example.com,DIRECT")
+	iProxyExact := idxOf("DOMAIN,sub.example.com,PROXY")
+	iDirSuffix := idxOf("DOMAIN-SUFFIX,example.com,DIRECT")
+	iProxySuffix := idxOf("DOMAIN-SUFFIX,extra.org,PROXY")
+	if iDirExact < 0 || iProxyExact < 0 || iDirSuffix < 0 || iProxySuffix < 0 {
+		t.Fatalf("missing override rules: %v", out.MihomoRules)
+	}
+	if !(iDirExact < iProxyExact && iProxyExact < iDirSuffix && iDirSuffix < iProxySuffix) {
+		t.Fatalf("unexpected override order: dirExact=%d proxyExact=%d dirSuffix=%d proxySuffix=%d",
+			iDirExact, iProxyExact, iDirSuffix, iProxySuffix)
+	}
+	if idxOf("DOMAIN-SUFFIX,example.com,PROXY") >= 0 {
+		t.Fatalf("direct suffix must win over proxy suffix on equal key: %v", out.MihomoRules)
+	}
+	if r := DiagnoseDetailed(s, "api.example.com"); r.Target != "DIRECT" || !r.Matched {
+		t.Fatalf("api.example.com must hit direct exact override: %+v", r)
+	}
+	if r := DiagnoseDetailed(s, "sub.example.com"); r.Target != "PROXY" || !r.Matched {
+		t.Fatalf("sub.example.com must hit proxy exact override above direct suffix: %+v", r)
+	}
+	if r := DiagnoseDetailed(s, "foo.example.com"); r.Target != "DIRECT" || !r.Matched {
+		t.Fatalf("foo.example.com must hit direct suffix override: %+v", r)
+	}
+	if r := DiagnoseDetailed(s, "foo.extra.org"); r.Target != "PROXY" || !r.Matched {
+		t.Fatalf("foo.extra.org must hit proxy suffix override: %+v", r)
+	}
+	parsed := config.NormalizeDomainOverrideList([]string{"DOMAIN,api.example.com,PROXY", "DOMAIN-SUFFIX,foo.org", "=bar.example.com", "*.baz.example.com"}, 10)
+	want := []string{"=api.example.com", "foo.org", "=bar.example.com", "baz.example.com"}
+	if len(parsed) != len(want) {
+		t.Fatalf("unexpected parsed override tokens: %v", parsed)
+	}
+	for i := range want {
+		if parsed[i] != want[i] {
+			t.Fatalf("parsed[%d]=%q want %q (all=%v)", i, parsed[i], want[i], parsed)
+		}
+	}
+}
+
+func TestWhitelistModeBuiltinCommunityAndDevicePolicies(t *testing.T) {
+	s := config.Default()
+	s.RulePolicyMode = "whitelist"
+	s.WhitelistMode = true
+	s.DevicePolicies = []config.DevicePolicy{
+		{IP: "192.168.5.5", Name: "PC", Mode: config.DeviceModeGlobal, Target: "PROXY", Enabled: true},
+		{IP: "192.168.5.6", Name: "Phone", Mode: config.DeviceModeOversea, Target: "PROXY", Enabled: true},
+	}
+	s.Normalize()
+	out := Compile(s)
+	idxOf := func(needle string) int {
+		for i, r := range out.MihomoRules {
+			if r == needle {
+				return i
+			}
+		}
+		return -1
+	}
+	if idxOf("SRC-IP-CIDR,192.168.5.5/32,PROXY") >= 0 || idxOf("SRC-IP-CIDR,192.168.5.6/32,PROXY") >= 0 {
+		t.Fatalf("whitelist mode must not blanket-proxy global/oversea devices: %v", out.MihomoRules)
+	}
+	iGoogle := idxOf("DOMAIN-SUFFIX,google.com,PROXY")
+	iMatch := idxOf("MATCH,DIRECT")
+	if iGoogle < 0 || iMatch < 0 || iGoogle >= iMatch {
+		t.Fatalf("expected builtin community proxy rule before MATCH,DIRECT: google=%d match=%d", iGoogle, iMatch)
+	}
+	if last := out.FakeIPFilter[len(out.FakeIPFilter)-1]; last != "MATCH,real-ip" {
+		t.Fatalf("whitelist mode tail must be MATCH,real-ip, got %q", last)
+	}
+	if r := DiagnoseDetailed(s, "www.google.com"); r.Target != "PROXY" || !r.FakeIP {
+		t.Fatalf("www.google.com should proxy via builtin community list: %+v", r)
+	}
+	if r := DiagnoseDetailed(s, "unknown-domestic-only.cn"); r.Target != "DIRECT" || r.FakeIP {
+		t.Fatalf("unmatched domain must stay DIRECT in whitelist mode: %+v", r)
+	}
+	s.CommunityBuiltinOff = true
+	outOff := Compile(s)
+	for _, r := range outOff.MihomoRules {
+		if r == "DOMAIN-SUFFIX,google.com,PROXY" {
+			t.Fatalf("community builtin off must not emit builtin proxy list: %v", outOff.MihomoRules)
+		}
+	}
+	if r := DiagnoseDetailed(s, "www.google.com"); r.Target != "DIRECT" {
+		t.Fatalf("with builtin off, google.com should fall through to DIRECT: %+v", r)
+	}
+}
+
+func TestOutsideModeBuiltinCNProtection(t *testing.T) {
+	s := config.Default()
+	s.RulePolicyMode = "outside"
+	s.DefaultTarget = "PROXY"
+	s.Normalize()
+	out := Compile(s)
+	idxOf := func(needle string) int {
+		for i, r := range out.MihomoRules {
+			if r == needle {
+				return i
+			}
+		}
+		return -1
+	}
+	iCN := idxOf("DOMAIN-SUFFIX,qq.com,DIRECT")
+	iMatch := idxOf("MATCH,PROXY")
+	if iCN < 0 || iMatch < 0 || iCN >= iMatch {
+		t.Fatalf("outside mode must emit builtin CN direct protection before MATCH,PROXY: cn=%d match=%d", iCN, iMatch)
+	}
+	if r := DiagnoseDetailed(s, "www.qq.com"); r.Target != "DIRECT" || !r.Matched {
+		t.Fatalf("www.qq.com should be DIRECT in outside mode: %+v", r)
+	}
+	if r := DiagnoseDetailed(s, "unknown-overseas.xyz"); r.Target != "PROXY" {
+		t.Fatalf("unknown-overseas.xyz should fall back to PROXY in outside mode: %+v", r)
+	}
+}
+
+func TestDirectGamesPriority(t *testing.T) {
+	s := config.Default()
+	s.RulePolicyMode = "custom"
+	s.DefaultTarget = "DIRECT"
+	s.DirectGames = true
+	s.DevicePolicies = []config.DevicePolicy{
+		{IP: "192.168.5.5", Name: "PC", Mode: config.DeviceModeGlobal, Target: "PROXY", Enabled: true},
+	}
+	s.Normalize()
+	out := Compile(s)
+	idxOf := func(needle string) int {
+		for i, r := range out.MihomoRules {
+			if r == needle {
+				return i
+			}
+		}
+		return -1
+	}
+	iGame := idxOf("DOMAIN-SUFFIX,steampowered.com,DIRECT")
+	iDev := idxOf("SRC-IP-CIDR,192.168.5.5/32,PROXY")
+	if iGame < 0 || iDev < 0 || iGame >= iDev {
+		t.Fatalf("direct_games must precede device blanket proxy: game=%d dev=%d", iGame, iDev)
+	}
+	if r := DiagnoseDetailed(s, "store.steampowered.com"); r.Target != "DIRECT" || !r.Matched {
+		t.Fatalf("store.steampowered.com should be DIRECT when DirectGames is on: %+v", r)
+	}
+}
