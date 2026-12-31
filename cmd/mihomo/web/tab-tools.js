@@ -147,9 +147,13 @@
 
     if (!list.length) {
       box.innerHTML = '<div class="card chain-empty-card">' +
+        '<div class="chain-empty-icon">⇄</div>' +
         '<div class="chain-empty-title">还没有配置链式代理</div>' +
-        '<p class="chain-empty-desc">点击右上角「+ 新建链式代理」，选择一个高速前置中转（或分组）与一个干净落地节点，即可生成可在任意策略分组中使用的链式出口。</p>' +
+        '<p class="chain-empty-desc">组合「前置中转」与「落地节点」，让流量先经中转接力，再从目标落地节点出口。</p>' +
+        '<button type="button" class="btn primary chain-empty-action" id="btnEmptyNewChain">+ 新建链式代理</button>' +
         '</div>';
+      var emptyBtn = $('btnEmptyNewChain');
+      if (emptyBtn) emptyBtn.onclick = function () { openChainModal(-1); };
       MH.sync();
       return;
     }

@@ -5,20 +5,20 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=94">
-  <link rel="stylesheet" href="dialog.css?v=94">
+  <link rel="stylesheet" href="style.css?v=105">
+  <link rel="stylesheet" href="dialog.css?v=105">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=94" defer></script>
-  <script src="modal.js?v=94" defer></script>
-  <script src="tab-conns.js?v=94" defer></script>
-  <script src="tab-groups.js?v=94" defer></script>
-  <script src="tab-nodes.js?v=94" defer></script>
-  <script src="tab-rules.js?v=94" defer></script>
-  <script src="tab-alert.js?v=94" defer></script>
-  <script src="tab-settings.js?v=94" defer></script>
-  <script src="tab-backup.js?v=94" defer></script>
-  <script src="tab-tools.js?v=94" defer></script>
-  <script src="app.js?v=94" defer></script>
+  <script src="core.js?v=105" defer></script>
+  <script src="modal.js?v=105" defer></script>
+  <script src="tab-conns.js?v=105" defer></script>
+  <script src="tab-groups.js?v=105" defer></script>
+  <script src="tab-nodes.js?v=105" defer></script>
+  <script src="tab-rules.js?v=105" defer></script>
+  <script src="tab-alert.js?v=105" defer></script>
+  <script src="tab-settings.js?v=105" defer></script>
+  <script src="tab-backup.js?v=105" defer></script>
+  <script src="tab-tools.js?v=105" defer></script>
+  <script src="app.js?v=105" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -174,7 +174,7 @@
               <h2 class="m0">链式代理</h2>
               <span class="badge blue" id="chainCountBadge">0 条</span>
             </div>
-            <p class="muted sm" style="margin:6px 0 0">组合「前置中转」与「落地节点」，流量先经前置节点接力，再从落地节点访问目标。</p>
+            <p class="muted sm" data-h5-info style="margin:6px 0 0">组合「前置中转」与「落地节点」，流量先经前置节点接力，再从落地节点访问目标。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn" id="btnRefreshChains">刷新</button>
@@ -326,7 +326,7 @@
               <span class="badge muted" id="rulePolicyBuiltinBadge" style="display:none">内置社区代理列表</span>
               <span class="badge muted" id="rulePolicyGamesBadge" style="display:none">游戏平台直连</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0" id="rulePolicyModeDesc">按自定义规则、场景与规则库逐条匹配，未命中走兜底策略；直连例外与额外代理始终优先生效。</p>
+            <p class="muted sm" data-h5-info="rule-desc" style="margin:4px 0 0" id="rulePolicyModeDesc">按自定义规则、场景与规则库逐条匹配，未命中走兜底策略；直连例外与额外代理始终优先生效。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn primary" id="btnOpenRulePolicyModal">规则模式与直连例外设置</button>
@@ -367,7 +367,7 @@
               <h2 class="m0">兜底策略</h2>
               <span class="badge muted">最低优先级</span>
             </div>
-            <p class="muted sm m0">未命中上方任何规则与规则库时的最终去向。选「直连」保留原厂 FFE 硬件加速；选代理分组则未匹配外网默认走隧道。</p>
+            <p class="muted sm m0" data-h5-info>未命中上方任何规则与规则库时的最终去向。选「直连」保留原厂 FFE 硬件加速；选代理分组则未匹配外网默认走隧道。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn ghost" id="btnFlushFakeIP" title="立即清空内核 Fake-IP 映射缓存，让新规则和模式切换秒级生效">清 Fake-IP</button>
@@ -384,7 +384,7 @@
               <h2 class="m0">按设备分流</h2>
               <span class="badge blue" id="devPolicyCount">0 台</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0">为单台局域网设备设置「整机直连豁免」「海外代理·国内直连」或「整机全代理」；代理设备自动启用 SNI 防污染重写与 QUIC 回退。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">为单台局域网设备设置「整机直连豁免」「海外代理·国内直连」或「整机全代理」；代理设备自动启用 SNI 防污染重写与 QUIC 回退。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn primary" id="btnOpenDevPolicyModal">+ 添加设备策略</button>
@@ -403,7 +403,7 @@
               <h2 class="m0">① 自定义规则</h2>
               <span class="badge blue" id="customRuleCount">0 条</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0">越靠上优先级越高，支持拖动长条或点 ⤒ 一键置顶，支持直接粘贴标准 Clash 规则批量导入。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">越靠上优先级越高，支持拖动长条或点 ⤒ 一键置顶，支持直接粘贴标准 Clash 规则批量导入。</p>
           </div>
           <div class="head-actions">
             <input id="ruleSearch" class="rule-search-input" placeholder="筛选规则或备注">
@@ -424,7 +424,7 @@
         <div class="card-head" style="margin-bottom:10px">
           <div>
             <h2 class="m0">② 场景分流</h2>
-            <p class="muted sm" style="margin:4px 0 0">按用途将应用域名打包指派到专用代理分组（如 Play 商店低延迟、大文件下载走高速分组）。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">按用途将应用域名打包指派到专用代理分组（如 Play 商店低延迟、大文件下载走高速分组）。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn" id="btnAddCustomScene">+ 新建场景</button>
@@ -445,7 +445,7 @@
               <h2 class="m0">③ 远程规则库（MRS）</h2>
               <span class="badge blue" id="rpActiveCount">0 启用</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0">社区每日自动更新的基础规则集，缓存仅存 tmpfs 内存盘，零闪存磨损。越靠上越先匹配，点条目可查看规则明细、改设置或还原官方默认。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">社区每日自动更新的基础规则集，缓存仅存 tmpfs 内存盘，零闪存磨损。越靠上越先匹配，点条目可查看规则明细、改设置或还原官方默认。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn" id="btnAddCustomRP">+ 自定义规则集</button>
@@ -471,20 +471,20 @@
               <h2 class="m0">告警推送通道</h2>
               <span id="notifyStatusBadge" class="badge muted">检测中…</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0">直接复用 ZTEPlus 面板已配置的 Bark / Telegram / PushPlus / Server酱 / Webhook 渠道，仅在真实状态跃迁时触发，不刷屏。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">直接复用 ZTEPlus 面板已配置的 Bark / Telegram / PushPlus / Server酱 / Webhook 渠道，仅在真实状态跃迁时触发，不刷屏。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn" id="btnTestNotify">发送测试通知</button>
           </div>
         </div>
-        <div id="notifyChannelHint" class="hint blue" style="margin:0">正在读取宿主通知中心接入状态…</div>
+        <div id="notifyChannelHint" data-h5-info-extra="notify" class="hint blue" style="margin:0">正在读取宿主通知中心接入状态…</div>
       </div>
 
       <div class="card">
         <div class="card-head" style="margin-bottom:12px">
           <div>
             <h2 class="m0">告警项目</h2>
-            <p class="muted sm" style="margin:4px 0 0">开关改动后立即保存，下一轮探测即按新设置推送。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">开关改动后立即保存，下一轮探测即按新设置推送。</p>
           </div>
           <span class="badge muted" id="alertOnCount">已开启 0 / 4</span>
         </div>
@@ -531,7 +531,7 @@
               <h2 class="m0">最近异常线索</h2>
               <span class="badge muted" id="alertLogCount">0 条</span>
             </div>
-            <p class="muted sm" style="margin:4px 0 0">来自内核日志环的 warning / error 记录（仅内存，不写闪存），用于核对告警是否漏报。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">来自内核日志环的 warning / error 记录（仅内存，不写闪存），用于核对告警是否漏报。</p>
           </div>
           <div class="head-actions">
             <button type="button" class="btn ghost" id="btnAlertLogRefresh">刷新</button>
@@ -553,7 +553,7 @@
               <h2 class="m0">内网共享代理</h2>
               <span id="lanProxyStatusBadge" class="badge muted">默认关闭</span>
             </div>
-            <p class="muted sm" style="margin:6px 0 0">供局域网内的电脑终端、手机、电视或游戏设备手动填写 HTTP / SOCKS5 代理使用，仅监听路由器内网地址，绝不向公网开放。</p>
+            <p class="muted sm" data-h5-info style="margin:6px 0 0">供局域网内的电脑终端、手机、电视或游戏设备手动填写 HTTP / SOCKS5 代理使用，仅监听路由器内网地址，绝不向公网开放。</p>
           </div>
           <label class="lanshare-switch-box">
             <span id="lanProxySwitchLabel" class="sm" style="font-weight:600">开启共享</span>
@@ -583,7 +583,7 @@
         <div class="card-head" style="margin-bottom:14px">
           <div>
             <h3 class="m0">连接参数与访问认证</h3>
-            <p class="muted sm" style="margin:4px 0 0">修改端口或认证信息后点击保存立即生效，无需重启插件。</p>
+            <p class="muted sm" data-h5-info style="margin:4px 0 0">修改端口或认证信息后点击保存立即生效，无需重启插件。</p>
           </div>
         </div>
         <div class="lanshare-form-grid-v2">
@@ -869,13 +869,13 @@
       </div>
 
       <div class="card gh-feedback-card">
-        <div class="gh-feedback-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.15c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.14c0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></div>
+        <div class="gh-feedback-icon"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.15c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.14c0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></div>
         <div class="gh-feedback-body">
-          <h3 class="m0">问题反馈与功能建议</h3>
-          <p class="muted sm" style="margin:8px 0 0;line-height:1.65">使用中遇到 Bug、节点异常或好的优化想法，欢迎前往本项目的 GitHub Issues 提交反馈。附上软件版本号、问题截图或内核日志能帮助我们更快定位并修复。</p>
-          <div class="row wrap mt12" style="gap:10px">
-            <a class="btn primary gh-link-btn" href="https://github.com/kaituai/zteplus-plugin-mihomo/issues/new" target="_blank" rel="noopener noreferrer">提交问题或建议 ↗</a>
-            <a class="btn" href="https://github.com/kaituai/zteplus-plugin-mihomo/issues" target="_blank" rel="noopener noreferrer">查看全部 Issues</a>
+          <h3 class="m0 gh-feedback-title">问题反馈与功能建议</h3>
+          <p class="gh-feedback-desc">使用中遇到 Bug、节点异常或好的优化想法，欢迎前往本项目的 GitHub Issues 提交反馈。附上软件版本号、问题截图或内核日志能帮助我们更快定位并修复。</p>
+          <div class="gh-feedback-actions">
+            <a class="gh-btn gh-btn-secondary" href="https://github.com/kaituai/zteplus-plugin-mihomo/issues" target="_blank" rel="noopener noreferrer">查看全部 Issues</a>
+            <a class="gh-btn gh-btn-primary" href="https://github.com/kaituai/zteplus-plugin-mihomo/issues/new" target="_blank" rel="noopener noreferrer">提交问题或建议 ↗</a>
           </div>
         </div>
       </div>

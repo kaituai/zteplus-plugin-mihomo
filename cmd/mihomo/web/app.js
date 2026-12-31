@@ -118,6 +118,246 @@
     trouble: '故障排查与反馈'
   };
 
+  function showInfo(title, text) {
+    var body = String(text || '').trim() || '暂无详细说明';
+    MH.askConfirm({
+      title: title || '功能说明',
+      message: body,
+      infoOnly: true,
+      okText: '知道了'
+    });
+  }
+
+  // Collapse verbose card/setting descriptions into a right-aligned "!" button on the title row (PC & H5).
+  function ensureTitleFlexWrap(h) {
+    var p = h.parentElement;
+    if (!p) return h;
+    if (p.classList.contains('title-row-flex')) return p;
+    // If h already sits inside a horizontal .row (e.g. h2 + badges), use that row and keep badges next to title
+    if (p.tagName === 'DIV' && p.classList.contains('row') && p.querySelectorAll('h2, h3').length === 1) {
+      p.classList.add('title-row-flex');
+      return p;
+    }
+    var wrap = d.createElement('div');
+    wrap.className = 'title-row-flex';
+    p.insertBefore(wrap, h);
+    wrap.appendChild(h);
+    return wrap;
+  }
+
+  function bindInfoButtonToDescs(titleRowEl, descEls, headingText) {
+    if (!titleRowEl || !descEls || !descEls.length) return;
+    var btn = titleRowEl.querySelector('.h5-info-btn');
+    if (!btn) {
+      btn = d.createElement('button');
+      btn.type = 'button';
+      btn.className = 'h5-info-btn';
+      btn.setAttribute('aria-label', '查看说明');
+      btn.title = '查看说明';
+      btn.textContent = '!';
+      titleRowEl.appendChild(btn);
+    }
+    var refs = (btn._mhInfoEls || []).slice();
+    descEls.forEach(function (el) {
+      if (refs.indexOf(el) < 0) refs.push(el);
+      el.classList.add('h5-collapsed-desc');
+      el.removeAttribute('data-h5-info');
+    });
+    btn._mhInfoTitle = headingText || btn._mhInfoTitle || '功能说明';
+    btn._mhInfoEls = refs;
+  }
+
+  function collectP2m(root) {
+    return Array.prototype.slice.call(root.querySelectorAll('p.muted, p.muted.sm')).filter(function (p) {
+      return !p.id || p.id !== 'connSummary';
+    });
+  }
+
+  function setupH5InfoButtons() {
+    var cards = d.querySelectorAll('main section .card');
+    Array.prototype.forEach.call(cards, function (card) {
+      if (card.closest('[id^="src-"]')) return;
+      // Never touch nested group cards dynamically generated inside groupList (no muted desc there anyway)
+      var head = card.querySelector(':scope > .card-head');
+      if (head) {
+        var h = head.querySelector('h2, h3');
+        var descs = collectP2m(head);
+        var extras = [];
+        var notifyHint = card.querySelector(':scope > #notifyChannelHint');
+        if (notifyHint) extras.push(notifyHint);
+        var merged = descs.concat(extras);
+        if (merged.length && h) {
+          var titleRow = ensureTitleFlexWrap(h);
+          bindInfoButtonToDescs(titleRow, merged, h.textContent.trim());
+        }
+        return;
+      }
+
+      // Cards without .card-head: find top-level h2.m0 / h3.m0 (prefer first), look for description <p> under same card section
+      var hs = card.querySelectorAll('h2.m0, h3.m0');
+      var usedTitleRows = [];
+      for (var i = 0; i < hs.length; i++) {
+        var h = hs[i];
+        if (h.closest('.card-head')) continue;
+        // Find nearest wrapper containing h (or its .row parent) and following p.muted inside the same card root
+        var rowEl = ensureTitleFlexWrap(h);
+        if (usedTitleRows.indexOf(rowEl) >= 0) continue;
+        usedTitleRows.push(rowEl);
+
+        var descs = [];
+        // 1) p.muted inside the same text container (parent of rowEl), or direct siblings in card
+        var textHost = rowEl.parentElement && rowEl.parentElement !== card ? rowEl.parentElement : card;
+        Array.prototype.forEach.call(textHost.querySelectorAll(':scope > p.muted'), function (p) { descs.push(p); });
+        // 2) For hero-top cards (lanshare, chain), also collect any extra p.muted under .lanshare-hero-top > div:first-child
+        if (!descs.length) {
+          var topWrap = card.querySelector('.lanshare-hero-top, .chain-hero-top');
+          if (topWrap && topWrap.contains(h)) {
+            Array.prototype.forEach.call(topWrap.querySelectorAll('p.muted'), function (p) { if (!p.closest('.chain-flow-banner')) descs.push(p); });
+          }
+        }
+        if (descs.length) {
+          bindInfoButtonToDescs(rowEl, descs, h.textContent.trim());
+        }
+      }
+
+      // 兜底策略 specific setting-row inside card (has h2.m0 + p.muted under .setting-row-text)
+      var stRows = card.querySelectorAll('.setting-row-text');
+      Array.prototype.forEach.call(stRows, function (st) {
+        if (st.closest('.setting-row')) {
+          // Only cards with h2 (like 兜底策略) if not already bound
+          var h = st.querySelector('h2');
+          var pDescs = collectP2m(st);
+          if (h && pDescs.length) {
+            bindInfoButtonToDescs(ensureTitleFlexWrap(h), pDescs, h.textContent.trim());
+          }
+        }
+      });
+    });
+
+    // Sub-setting rows (Sniffer / QUIC / TCP concurrent / IPv6): collapse explanation into title-row "!"
+    var subTexts = d.querySelectorAll('main section .setting-row-text');
+    Array.prototype.forEach.call(subTexts, function (st) {
+      var hDiv = st.querySelector(':scope > div:first-child');
+      var ps = st.querySelectorAll(':scope > p.muted');
+      if (!hDiv || !ps.length) return;
+      var headingText = (hDiv.textContent || '').replace(/\s+/g, ' ').trim();
+      hDiv.classList.add('title-row-flex');
+      bindInfoButtonToDescs(hDiv, Array.prototype.slice.call(ps), headingText);
+    });
+  }
+
+  d.addEventListener('click', function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('.h5-info-btn') : null;
+    if (!btn) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var els = btn._mhInfoEls || [];
+    var parts = [];
+    els.forEach(function (el) {
+      var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && parts.indexOf(t) < 0) parts.push(t);
+    });
+    showInfo(btn._mhInfoTitle || '功能说明', parts.join('\n\n'));
+  }, true);
+  // Native #mainTabs self-pinning via transform: no duplicate bar, no layout shift, never overflows border.
+  var navPinned = false;
+  var navNaturalDocTop = 0;
+  var navRaf = 0;
+
+  function hostViewportInfo() {
+    var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+    var frTop = 0, hostWin = window, hasHost = false;
+    try {
+      if (window.frameElement) {
+        var fr = window.frameElement.getBoundingClientRect();
+        frTop = fr.top;
+      }
+      if (window.parent && window.parent !== window) {
+        hostWin = window.parent;
+        hasHost = true;
+        vw = hostWin.innerWidth || vw;
+        vh = hostWin.innerHeight || vh;
+      }
+    } catch (_) { hasHost = false; }
+    return { vw: vw, vh: vh, frTop: frTop, hasHost: hasHost, hostWin: hostWin };
+  }
+
+  function topInsetInHost(hostWin, hasHost) {
+    var inset = 8;
+    if (!hasHost) return inset;
+    try {
+      var hd = hostWin.document;
+      if (!hd) return inset;
+      // Detect a fixed top bar on host (e.g. sticky status header) and sit right below it.
+      var candidates = hd.querySelectorAll('header, .topbar, .m-head, [class*="fixed"]');
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        var cs = hostWin.getComputedStyle(el);
+        if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+        var r = el.getBoundingClientRect();
+        if (r.width > 0 && r.top >= -2 && r.top < 40 && r.height > 20 && r.height < 90 && r.bottom < 120) {
+          inset = Math.max(inset, r.bottom + 4);
+        }
+      }
+    } catch (_) {}
+    return inset;
+  }
+
+  function updateMainTabsPin() {
+    var nav = d.querySelector('.nav-bar');
+    var mainTabs = $('mainTabs');
+    if (!nav || !mainTabs) return;
+    var info = hostViewportInfo();
+    if (info.vw > 720) {
+      if (navPinned) { nav.classList.remove('is-stuck'); nav.style.transform = ''; navPinned = false; }
+      return;
+    }
+    var hostScrollY = 0;
+    try { hostScrollY = info.hostWin.scrollY || info.hostWin.pageYOffset || 0; } catch (_) {}
+    var inset = topInsetInHost(info.hostWin, info.hasHost);
+
+    // Natural screen Y of nav (unpinned): fr.top (screen-relative) + nav local top in iframe document (untransformed).
+    var localTop = nav.getBoundingClientRect().top - (nav._pinDelta || 0);
+    var naturalScreenY = info.frTop + localTop;
+
+    var isDialogOpen = false;
+    try {
+      if (info.hasHost && info.hostWin.document.querySelector('dialog[open]')) isDialogOpen = true;
+    } catch (_) {}
+
+    if (!isDialogOpen && naturalScreenY < inset) {
+      var delta = Math.round(inset - naturalScreenY);
+      nav._pinDelta = delta;
+      nav.style.transform = 'translate3d(0,' + delta + 'px,0)';
+      if (!navPinned) { nav.classList.add('is-stuck'); navPinned = true; }
+    } else if (navPinned) {
+      nav.classList.remove('is-stuck');
+      nav.style.transform = '';
+      nav._pinDelta = 0;
+      navPinned = false;
+    }
+  }
+
+  function schedulePinNav() {
+    if (navRaf) return;
+    navRaf = setTimeout(function () { navRaf = 0; updateMainTabsPin(); }, 16);
+  }
+
+  function bindFloatNav() {
+    // Remove any legacy floating nav DOM if present
+    var legacy = d.getElementById('mhFloatNav');
+    if (legacy && legacy.parentNode) legacy.parentNode.removeChild(legacy);
+    window.addEventListener('scroll', schedulePinNav, { passive: true });
+    window.addEventListener('resize', schedulePinNav);
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.addEventListener('scroll', schedulePinNav, { passive: true });
+        window.parent.addEventListener('resize', schedulePinNav);
+      }
+    } catch (_) {}
+    setupH5InfoButtons();
+    updateMainTabsPin();
+  }
   function switchTabLoad() {
     if (state.currentTab !== 'conns' && MH.stopLogStream) {
       MH.stopLogStream();
@@ -218,6 +458,7 @@
         }
       }
       switchTabLoad();
+      updateMainTabsPin();
     };
   });
 
@@ -241,6 +482,8 @@
   if (MH.startBuildWatcher) MH.startBuildWatcher();
 
   fitFrameToContent();
+  bindFloatNav();
+  MH.showInfo = showInfo;
   refreshOverview();
   startTraffic();
   MH.ensureGroupNames();

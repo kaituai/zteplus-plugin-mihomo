@@ -947,3 +947,715 @@ select.zp-native-hidden { display: none !important; }
   .card-head > div:first-child { flex: 1 1 100%; }
 }
 
+
+/* ===== H5 round-2 mobile layout experience overhaul (<= 720px) ===== */
+#groupList .g-ops-grid { display: contents; }
+
+.mh-float-nav {
+  position: fixed;
+  z-index: 6000;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 6px 8px 6px 12px;
+  margin: 0 8px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 22px rgba(15, 23, 42, .14), 0 1px 4px rgba(15, 23, 42, .08);
+}
+:root[data-theme="dark"] .mh-float-nav { box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
+.mh-float-nav.visible { display: flex; }
+.mh-float-nav-label { flex: 0 0 auto; font-size: 11px; font-weight: 600; color: var(--muted); }
+.mh-float-nav-tabs {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px;
+  overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none; -webkit-overflow-scrolling: touch;
+}
+.mh-float-nav-tabs::-webkit-scrollbar { display: none; }
+.mh-float-nav-btn {
+  flex: 0 0 auto; appearance: none; border: 0; background: transparent; color: var(--muted);
+  font: inherit; font-size: 12px; font-weight: 550; padding: 6px 10px; border-radius: 9px;
+  white-space: nowrap; cursor: pointer; min-height: 32px;
+}
+.mh-float-nav-btn.on { background: var(--primary-soft); color: var(--primary-text); font-weight: 650; }
+
+@media (max-width: 720px) {
+  /* 1. Compact Hero: 2-row top control + compact 2x2 metrics */
+  html[data-embedded="1"] main.stack, main.stack { gap: 12px; }
+  .compact-hero { padding: 12px !important; }
+  .hero-top {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 8px;
+    margin-bottom: 10px !important;
+  }
+  .hero-brand { grid-column: 1; grid-row: 1; min-width: 0; }
+  .hero-brand h1 { font-size: 17px !important; white-space: nowrap; }
+  .hero-brand .badge { font-size: 11px !important; padding: 2px 7px !important; }
+  .hero-controls { display: contents; }
+  .hero-controls .master-pill {
+    grid-column: 2; grid-row: 1; justify-self: end;
+    padding: 4px 10px 4px 7px; gap: 6px; font-size: 12px; min-height: 30px;
+  }
+  .hero-controls #modeTabs {
+    grid-column: 1; grid-row: 2; width: 100%; display: flex;
+  }
+  .hero-controls #modeTabs button { flex: 1 1 0; min-width: 0; padding: 6px 6px !important; font-size: 12px !important; min-height: 34px !important; }
+  .hero-controls #btnRefreshAll {
+    grid-column: 2; grid-row: 2; height: 34px; min-height: 34px !important; padding: 4px 13px !important;
+  }
+  .metrics-4 { gap: 8px !important; }
+  .metrics-4 .metric { padding: 8px 10px !important; border-radius: 10px; gap: 1px !important; }
+  .metrics-4 .metric small { font-size: 11px !important; margin-bottom: 0 !important; }
+  .metrics-4 .metric strong { font-size: 13.5px !important; line-height: 1.35 !important; }
+
+  /* 2. Proxy group cards: clean toolbar + equal grid actions + 2-col node tiles */
+  #tab-proxy .head-actions.group-actions,
+  #groupList .head-actions {
+    display: flex !important; flex-wrap: wrap !important; gap: 8px !important;
+    align-items: center; padding-top: 4px; border-top: 1px solid var(--line);
+    width: 100%; max-width: 100%;
+  }
+  #groupList .card-head { flex-direction: column; align-items: stretch; }
+  #groupList .head-actions > .select-wrap {
+    flex: 1 1 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important;
+  }
+  #groupList .head-actions > .test-g-btn {
+    flex: 0 0 auto !important; height: 34px !important; padding: 0 14px !important;
+  }
+  #groupList .g-ops-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  #groupList .g-ops-grid .btn {
+    width: 100%; min-width: 0; padding: 0 6px !important; font-size: 12px !important;
+    height: 34px !important; min-height: 34px !important;
+  }
+  #groupList .node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px; }
+  #groupList .node-tile { padding: 9px 10px; min-height: 60px; gap: 4px; border-radius: 11px; }
+  #groupList .node-tile .n-name { font-size: 12.5px; -webkit-line-clamp: 2; }
+
+  /* 3. Live connections table -> mobile cards */
+  #connsView .table-scroll, #tab-pool .table-scroll {
+    overflow: visible !important; border: 0 !important; background: transparent !important;
+  }
+  #connsView .table, #tab-pool .table {
+    display: block !important; width: 100% !important; min-width: 0 !important; background: transparent !important;
+  }
+  #connsView .table thead, #tab-pool .table thead { display: none !important; }
+  #connsView .table tbody, #tab-pool .table tbody { display: flex !important; flex-direction: column; gap: 10px; }
+  #connsView .table td, #tab-pool .table td {
+    display: block; border: 0 !important; padding: 0 !important; background: transparent !important;
+    min-width: 0 !important; width: auto !important; overflow: visible !important;
+  }
+  #connsView .table tr, #tab-pool .table tr {
+    display: grid; padding: 12px; background: var(--field);
+    border: 1px solid var(--line); border-radius: 12px; gap: 8px 10px;
+  }
+  #connsView .table tr:has(td[colspan]), #tab-pool .table tr:has(td[colspan]) {
+    display: block; padding: 0; background: transparent; border: 0;
+  }
+  #connsView .table td[colspan], #tab-pool .table td[colspan] { display: block !important; }
+
+  /* Connections row card layout */
+  #connsView .table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "dev rate"
+      "host host"
+      "rule rule"
+      "ops ops";
+    align-items: center;
+  }
+  #connsView .table td:nth-child(1) { grid-area: dev; }
+  #connsView .table td:nth-child(1) .clip-dev { max-width: 100%; font-size: 13px; }
+  #connsView .table td:nth-child(2) { grid-area: host; min-width: 0; }
+  #connsView .table td:nth-child(2) .clip-host { max-width: 100%; font-size: 13px; }
+  #connsView .table td:nth-child(3) {
+    grid-area: rule; min-width: 0; padding: 7px 9px !important;
+    border-radius: 8px; background: var(--panel); border: 1px solid var(--line) !important;
+  }
+  #connsView .table td:nth-child(4) { grid-area: rate; justify-self: end; text-align: right; }
+  #connsView .table td:nth-child(4) .mini-muted { font-size: 11px; }
+  #connsView .table td:nth-child(5) { grid-area: ops; }
+  #connsView .table td:nth-child(5) .row-actions {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    padding-top: 8px; border-top: 1px dashed var(--line);
+  }
+  #connsView .table td:nth-child(5) .btn {
+    width: 100%; height: 34px !important; min-height: 34px !important; font-size: 12.5px !important;
+  }
+
+  /* Pool row card layout */
+  #tab-pool .table tr {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "chk name star"
+      "proto proto delay"
+      "grp grp speed"
+      "ops ops ops";
+    align-items: center;
+  }
+  #tab-pool .table td:nth-child(1) { grid-area: chk; display: flex; align-items: center; }
+  #tab-pool .table td:nth-child(1) input.pool-chk { width: 20px !important; height: 20px !important; margin: 0 !important; }
+  #tab-pool .table td:nth-child(2) { grid-area: star; justify-self: end; }
+  #tab-pool .table .fav-star-btn { min-width: 32px; min-height: 32px !important; padding: 4px !important; }
+  #tab-pool .table td:nth-child(3) { grid-area: name; }
+  #tab-pool .table td:nth-child(3) .clip-node { max-width: 100%; }
+  #tab-pool .table td:nth-child(4) { grid-area: proto; display: flex !important; flex-wrap: wrap; gap: 5px; align-items: center; }
+  #tab-pool .table td:nth-child(5) { grid-area: delay; justify-self: end; }
+  #tab-pool .table td:nth-child(6) { grid-area: speed; justify-self: end; align-items: flex-end; }
+  #tab-pool .table td:nth-child(7) { grid-area: grp; min-width: 0; }
+  #tab-pool .table .pool-group-wrap { max-width: 100%; }
+  #tab-pool .table td:nth-child(8) { grid-area: ops; }
+  #tab-pool .table td:nth-child(8) .row-actions {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px;
+    padding-top: 8px; border-top: 1px dashed var(--line);
+  }
+  #tab-pool .table td:nth-child(8) .btn {
+    width: 100%; height: 34px !important; min-height: 34px !important; font-size: 12.5px !important;
+    background: var(--panel) !important;
+  }
+  #tab-pool .table td:nth-child(8) .pool-add-btn { background: var(--primary-soft) !important; color: var(--primary-text) !important; }
+
+  /* Top devices bar compact */
+  .top-devices-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .top-devices-bar::-webkit-scrollbar { display: none; }
+  .top-dev-pill { flex: 0 0 auto; max-width: 200px; }
+
+  /* Rule chain horizontal scroll hint + compact bars */
+  .card { padding: 14px; }
+  .compact-card { padding: 12px; }
+  .alert-item { flex-wrap: wrap; gap: 10px; padding: 11px 12px; }
+  .alert-item-text { flex: 1 1 calc(100% - 44px); }
+}
+
+/* ===== H5 round-2 polish: tighter hero, unified bar bottom row, tidy batch bar ===== */
+@media (max-width: 720px) {
+  .compact-hero { padding: 11px 12px !important; }
+  .hero-top { gap: 7px; margin-bottom: 8px !important; }
+  .hero-controls .master-pill { min-height: 0 !important; height: 30px !important; padding: 3px 9px 3px 6px !important; font-size: 11.5px !important; }
+  .hero-controls .master-pill .toggle { width: 34px !important; height: 20px !important; min-height: 0 !important; flex: 0 0 34px !important; }
+  .hero-controls .master-pill .toggle::before { width: 16px !important; height: 16px !important; }
+  .hero-controls .master-pill .toggle:checked::before { transform: translateX(14px); }
+  .hero-controls #btnRefreshAll { justify-self: end; width: auto; min-width: 62px; }
+  .hero-controls #modeTabs { height: 34px; }
+  .metrics-4 .metric { padding: 6px 9px !important; gap: 0 !important; }
+  .metrics-4 .metric small { font-size: 10.5px !important; line-height: 1.3 !important; margin-bottom: 1px !important; }
+  .metrics-4 .metric strong { font-size: 13px !important; line-height: 1.3 !important; }
+
+  /* Diagnose form: label row + full input + 2 equal buttons */
+  .diag-row { display: flex !important; flex-wrap: wrap; gap: 8px; width: 100%; }
+  .diag-row .diag-label { flex: 1 1 100%; font-size: 13px; }
+  .diag-row input { flex: 1 1 100% !important; width: 100% !important; height: 36px !important; }
+  .diag-row .btn { flex: 1 1 calc(50% - 4px) !important; height: 36px !important; }
+
+  /* Unified rule/device/scene/rp bar: top title row + compact bottom [target | actions] row */
+  .list-stack .bar, #devPolicyList .bar, #rulesList .bar, #sceneRulesList .bar, #rpGrid .bar {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 8px 10px !important;
+    padding: 10px 11px !important;
+  }
+  .bar .drag-handle { display: none !important; }
+  .bar .bar-idx { flex: 0 0 24px !important; width: 24px !important; height: 22px !important; font-size: 10.5px !important; }
+  .bar .bar-main { flex: 1 1 calc(100% - 38px) !important; min-width: 0 !important; gap: 2px !important; }
+  .bar .bar-title { font-size: 12.5px !important; }
+  .bar .bar-target { flex: 0 1 auto !important; max-width: 42% !important; margin-left: 34px !important; }
+  .bar .target-pill { max-width: 100% !important; font-size: 11.5px !important; padding: 3px 8px !important; }
+  .bar .bar-ops {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    justify-content: flex-end !important;
+    align-items: center;
+    gap: 4px !important;
+    padding: 0 !important;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .bar .bar-ops::-webkit-scrollbar { display: none; }
+  .bar .bar-ops .row-actions { display: inline-flex !important; flex-wrap: nowrap !important; gap: 4px !important; flex-shrink: 0; }
+  .bar .bar-ops .btn {
+    height: 30px !important; min-height: 30px !important; padding: 2px 8px !important;
+    font-size: 11.5px !important; flex-shrink: 0 !important;
+  }
+  .bar .bar-ops input.toggle { flex: 0 0 36px !important; width: 36px !important; height: 20px !important; min-height: 0 !important; margin-left: 2px; }
+  .bar .bar-ops input.toggle::before { width: 16px !important; height: 16px !important; }
+  .bar .bar-ops input.toggle:checked::before { transform: translateX(16px); }
+
+  /* Pool card head actions: 2-row clean grid */
+  #tab-pool .card-head { flex-direction: column; align-items: stretch; }
+  #tab-pool .head-actions { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px !important; width: 100%; }
+  #tab-pool .head-actions .btn { width: 100%; height: 34px !important; margin: 0; }
+
+  /* Batch bar tidy grouping */
+  .batch-bar { padding: 10px !important; gap: 10px !important; }
+  .batch-bar-left { width: 100%; flex-wrap: nowrap; }
+  .batch-bar-right { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px !important; width: 100%; }
+  .batch-bar-right .select-wrap.zp-enhanced.mini-sel,
+  .batch-bar-right input:not([type="checkbox"]):not([type="radio"]) {
+    width: 100% !important; max-width: 100% !important; min-width: 0 !important; flex: none !important;
+  }
+  .batch-bar-right input { height: 34px !important; }
+  .batch-bar-right .btn:last-child:nth-child(odd),
+  .batch-bar-right #btnPoolBatchFav { grid-column: span 2; }
+
+  /* Rule card head search full width + 2 equal buttons */
+  #tab-rules .card-head:has(.rule-search-input) { flex-direction: column; align-items: stretch; }
+  #tab-rules .card-head:has(.rule-search-input) .head-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+  #tab-rules .card-head:has(.rule-search-input) .rule-search-input { grid-column: span 2; width: 100%; height: 36px; }
+  #tab-rules .card-head:has(.rule-search-input) .btn { width: 100%; }
+
+  /* Favorite modal / sub update rows */
+  .rv-toolbar .btn { flex: 1 1 auto; }
+}
+
+@media (max-width: 720px) {
+  .list-stack .bar, #devPolicyList .bar, #rulesList .bar, #sceneRulesList .bar, #rpGrid .bar { column-gap: 6px !important; }
+  .bar .bar-target { flex: 0 1 auto !important; max-width: 36% !important; margin-left: 0 !important; }
+  .bar .bar-ops { flex: 1 1 0 !important; min-width: 0 !important; justify-content: flex-end !important; }
+  .bar .bar-ops .row-actions { gap: 3px !important; }
+  .bar .bar-ops .btn { padding: 2px 7px !important; font-size: 11.5px !important; }
+}
+
+/* H5 fix: show full 实时连接 / 内核日志 sub-tabs by hiding right-side summary */
+@media (max-width: 720px) {
+  #tab-conns > .card > .card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  #tab-conns > .card > .card-head > div:first-child {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+  }
+  #tab-conns > .card > .card-head > div:first-child > .row {
+    width: 100%;
+    display: flex;
+  }
+  #connSummary { display: none !important; }
+  #connSubTabs {
+    display: flex !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 1 1 100% !important;
+    overflow: visible !important;
+  }
+  #connSubTabs button {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    text-align: center;
+    white-space: nowrap !important;
+    word-break: keep-all !important;
+    font-size: 13.5px !important;
+    padding: 7px 10px !important;
+    min-height: 38px !important;
+  }
+  #connsHeadActions, #logsHeadActions {
+    width: 100%;
+    max-width: 100%;
+    flex-wrap: nowrap !important;
+    gap: 8px !important;
+  }
+  #connsHeadActions .btn, #logsHeadActions .btn {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    padding: 4px 6px !important;
+    font-size: 12.5px !important;
+  }
+}
+
+/* ===== H5 round-3 targeted UX fixes (user feedback screenshots) ===== */
+
+/* Reusable compact "!" info button (hidden by default on desktop, shown inline-flex on H5) */
+.h5-info-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  flex: 0 0 20px;
+  margin: 0;
+  padding: 0 !important;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.h5-info-btn:active { background: var(--inset); }
+
+@media (max-width: 720px) {
+  /* 1. Hero mode tabs: never clip bottom text (host .tabs button min-height 38px vs fixed 34px container) */
+  .hero-controls #modeTabs {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    display: flex !important;
+    padding: 3px !important;
+  }
+  .hero-controls #modeTabs button {
+    height: 32px !important;
+    min-height: 32px !important;
+    line-height: 1.2 !important;
+    padding: 4px 6px !important;
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+  }
+  .hero-controls .master-pill { height: 30px !important; min-height: 30px !important; }
+  .hero-top { margin-bottom: 8px !important; gap: 6px !important; }
+
+  /* 2. Native main navigation bar pinning (replaces separate floating bar) */
+  .nav-bar {
+    position: relative;
+    z-index: 5500 !important;
+    background: var(--panel);
+    border-radius: 12px;
+    will-change: transform;
+    margin: 0 !important;
+  }
+  .nav-bar.is-stuck {
+    box-shadow: 0 4px 16px rgba(15, 23, 42, .14), 0 1px 3px rgba(15, 23, 42, .08);
+    border: 1px solid var(--line);
+    padding: 4px !important;
+  }
+  :root[data-theme="dark"] .nav-bar.is-stuck { box-shadow: 0 6px 20px rgba(0, 0, 0, .48); }
+  .nav-bar #mainTabs {
+    width: 100%;
+    max-width: 100%;
+    flex: 1 1 100% !important;
+    box-shadow: none;
+    background: var(--inset);
+  }
+  .nav-bar.is-stuck #mainTabs { border: 0; padding: 0; background: transparent; }
+  .mh-float-nav { display: none !important; }
+
+  /* 3. Info buttons & hiding verbose descriptions */
+  .h5-info-btn { display: inline-flex !important; vertical-align: middle; margin-left: 2px; }
+  [data-h5-info] { display: none !important; }
+  /* Keep dynamic mode badge summary visible via its badge; notify blue hint merged into '!' popup */
+  #tab-alert .card:first-child > #notifyChannelHint { display: none !important; }
+
+  /* 4. Chain proxy flow + empty state */
+  #tab-chain .chain-flow-banner {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px !important;
+    padding: 10px 8px !important;
+    margin-top: 10px !important;
+  }
+  #tab-chain .flow-step {
+    width: 100% !important;
+    min-width: 0 !important;
+    flex: none !important;
+    padding: 7px 4px !important;
+    text-align: center;
+    border-radius: 8px;
+  }
+  #tab-chain .flow-step-label { font-size: 10.5px !important; margin-bottom: 3px !important; }
+  #tab-chain .flow-step-val { font-size: 11px !important; line-height: 1.3 !important; word-break: break-word; }
+  #tab-chain .flow-arrow { display: none !important; }
+  #tab-chain .chain-hero-top { flex-direction: column; align-items: stretch; gap: 10px; }
+  #tab-chain .chain-hero-top > .head-actions { width: 100%; display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
+  #tab-chain .chain-hero-top > .head-actions .btn { width: 100%; height: 36px !important; }
+  .chain-empty-card {
+    display: flex !important; flex-direction: column; align-items: center;
+    padding: 22px 16px !important; gap: 10px; margin-top: 12px;
+  }
+  .chain-empty-icon {
+    width: 44px; height: 44px; border-radius: 14px;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--primary-soft); color: var(--primary-text); font-size: 22px; font-weight: 600;
+  }
+  .chain-empty-title { font-size: 15px !important; font-weight: 650; color: var(--text); margin: 0 !important; text-align: center; }
+  .chain-empty-desc { font-size: 12.5px !important; color: var(--muted); line-height: 1.6; text-align: center; margin: 0 !important; max-width: 100% !important; }
+  .chain-empty-action { margin-top: 4px; width: 100%; max-width: 260px; height: 38px !important; }
+
+  /* 5. Fallback strategy row: clean 2-col compact row instead of squished text column */
+  #tab-rules .setting-row:has(#rpDefaultTarget) {
+    flex-wrap: wrap !important;
+    gap: 10px !important;
+    padding: 4px 0 2px !important;
+  }
+  #tab-rules .setting-row:has(#rpDefaultTarget) .setting-row-text { flex: 1 1 100% !important; }
+  #tab-rules .setting-row:has(#rpDefaultTarget) .head-actions {
+    width: 100%; flex-wrap: nowrap !important; gap: 8px !important; align-items: center;
+  }
+  #tab-rules .setting-row:has(#rpDefaultTarget) .head-actions .btn { flex: 0 0 auto !important; height: 36px !important; }
+  #tab-rules .setting-row:has(#rpDefaultTarget) .target-select-box { flex: 1 1 auto !important; width: auto !important; }
+
+  /* 6. Custom rule card header: full-width search + buttons clean */
+  #tab-rules .card-head:has(.rule-search-input) .head-actions { grid-template-columns: 1fr 1fr !important; }
+
+  /* 7. Remote rule provider (.rp) card bar: clean top row, 2-row or scroll-free ops, 看规则 never covered */
+  #rpGrid .bar {
+    display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 8px !important;
+    padding: 11px 12px !important;
+  }
+  #rpGrid .bar > .bar-idx { display: none; }
+  #rpGrid .bar .bar-main { flex: 1 1 100% !important; width: 100%; min-width: 0; }
+  #rpGrid .bar .bar-title { font-size: 13px !important; }
+  #rpGrid .bar .bar-desc { white-space: normal !important; font-size: 11.5px !important; }
+  #rpGrid .bar .bar-target { max-width: none !important; margin: 0 !important; width: 100%; display: flex !important; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+  #rpGrid .bar .bar-target .target-pill { max-width: 100% !important; }
+  #rpGrid .bar .bar-ops {
+    width: 100% !important; flex: 1 1 100% !important;
+    display: flex !important; flex-wrap: wrap !important; align-items: center; justify-content: flex-start !important;
+    gap: 6px !important; padding-top: 8px !important; border-top: 1px dashed var(--line);
+    overflow: visible !important;
+  }
+  #rpGrid .bar .bar-ops .row-actions { flex-wrap: wrap !important; display: contents !important; }
+  #rpGrid .bar .bar-ops .btn {
+    flex: 1 1 calc(33.333% - 6px) !important;
+    height: 32px !important; min-height: 32px !important;
+    font-size: 12px !important; padding: 2px 6px !important; margin: 0 !important;
+    background: var(--inset) !important;
+  }
+  #rpGrid .bar .bar-ops .btn.rp-view {
+    flex: 1 1 100% !important; background: var(--primary-soft) !important; color: var(--primary-text) !important; font-weight: 600 !important;
+  }
+  #rpGrid .bar .bar-ops .toggle { margin-left: auto !important; flex: 0 0 40px !important; }
+  #rpGrid .bar .bar-ops .rp-en { margin-left: auto !important; }
+
+  /* Preset template buttons side-by-side tidy */
+  #tab-rules .row.wrap:has(#btnPresetClassic) { display: grid; grid-template-columns: 1fr 1fr; gap: 8px !important; }
+  #tab-rules #btnPresetClassic, #tab-rules #btnPresetBroad {
+    width: 100%; white-space: normal !important; line-height: 1.35 !important; padding: 8px 8px !important; height: auto !important; min-height: 38px !important; font-size: 12px !important;
+  }
+
+  /* 8. Alert items: title + icon on top, toggle pinned RIGHT on the same row */
+  #tab-alert .alert-item {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 10px !important;
+    padding: 12px !important;
+  }
+  #tab-alert .alert-icon { flex: 0 0 28px !important; width: 28px !important; height: 28px !important; }
+  #tab-alert .alert-item-text { flex: 1 1 0 !important; min-width: 0 !important; }
+  #tab-alert .alert-item-title { font-size: 13px !important; line-height: 1.35; }
+  #tab-alert .alert-item-text .mini-muted { font-size: 11px !important; line-height: 1.4; }
+  #tab-alert .alert-item > input.toggle {
+    flex: 0 0 40px !important;
+    width: 40px !important;
+    height: 22px !important;
+    min-height: 22px !important;
+    margin-left: auto !important;
+    align-self: center;
+  }
+
+  /* 9. LAN share page: full-width toggle pill + tidy URL boxes */
+  .lanshare-hero-top { flex-direction: column !important; align-items: stretch !important; gap: 10px !important; }
+  .lanshare-switch-box {
+    display: flex !important; flex-direction: row !important;
+    width: 100% !important; box-sizing: border-box;
+    justify-content: space-between !important;
+    padding: 10px 14px !important; border-radius: 12px !important;
+  }
+  .lanshare-url-grid { gap: 10px !important; margin-top: 10px !important; }
+  .lanshare-form-footer > div { width: 100%; }
+  .lanshare-form-footer > div .btn { flex: 1; }
+}
+
+/* ===== Global PC + H5: collapse verbose descriptions into far-right "!" on title row ===== */
+.title-row-flex {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.h5-info-btn {
+  display: inline-flex !important;
+  margin-left: auto !important;
+  margin-right: 0 !important;
+  flex: 0 0 22px !important;
+  width: 22px !important;
+  height: 22px !important;
+  min-height: 22px !important;
+  border-radius: 50% !important;
+}
+.h5-collapsed-desc {
+  display: none !important;
+}
+.card-head > div:first-child:has(.title-row-flex) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .card-head:has(.title-row-flex) .title-row-flex {
+    width: 100%;
+    flex: 1 1 100% !important;
+  }
+}
+
+/* notifyChannelHint content is merged into the title-row "!" popup and updated dynamically via textContent */
+#notifyChannelHint.h5-collapsed-desc { display: none !important; }
+
+#notifyChannelHint { display: none !important; }
+
+/* ===== Info button placement: PC next to heading text, H5 at far right of title row ===== */
+@media (min-width: 721px) {
+  .card-head > div:first-child > .title-row-flex,
+  .title-row-flex {
+    flex: 0 1 auto !important;
+    width: auto !important;
+    max-width: 100% !important;
+  }
+  .title-row-flex .h5-info-btn {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+  /* Sub-setting small title (e.g. TLS Sniffer): also keep ! right next to label text on PC */
+  .setting-row-text .title-row-flex .h5-info-btn {
+    margin-left: 2px !important;
+  }
+}
+@media (max-width: 720px) {
+  .card-head > div:first-child > .title-row-flex {
+    width: 100% !important;
+    flex: 1 1 100% !important;
+  }
+  .title-row-flex .h5-info-btn {
+    margin-left: auto !important;
+    margin-right: 0 !important;
+  }
+}
+
+/* ===== Redesigned GitHub Feedback & Feature Suggestion Card ===== */
+.card.gh-feedback-card {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-start !important;
+  gap: 16px !important;
+  padding: 20px 22px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius, 16px) !important;
+  background: linear-gradient(135deg, var(--panel) 0%, var(--field) 100%) !important;
+  position: relative;
+  overflow: hidden;
+}
+.gh-feedback-icon {
+  width: 48px !important;
+  height: 48px !important;
+  border-radius: 14px !important;
+  background: linear-gradient(135deg, #1f2937 0%, #0f172a 100%) !important;
+  color: #ffffff !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 48px !important;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16);
+}
+:root[data-theme="dark"] .gh-feedback-icon {
+  background: linear-gradient(135deg, #334155 0%, #1e293b 100%) !important;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+.gh-feedback-body {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0 !important;
+}
+.gh-feedback-title {
+  font-size: 16px !important;
+  font-weight: 650 !important;
+  color: var(--text) !important;
+  line-height: 1.4 !important;
+  margin: 2px 0 0 !important;
+  letter-spacing: 0.2px;
+}
+p.gh-feedback-desc {
+  display: block !important;
+  margin: 8px 0 0 !important;
+  font-size: 13px !important;
+  line-height: 1.7 !important;
+  color: var(--muted) !important;
+  overflow-wrap: break-word;
+}
+.gh-feedback-actions {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 10px !important;
+  margin-top: 16px !important;
+  width: 100% !important;
+}
+.gh-btn {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 6px 16px !important;
+  border-radius: 10px !important;
+  font-size: 13px !important;
+  font-weight: 550 !important;
+  line-height: 1.2 !important;
+  text-decoration: none !important;
+  white-space: nowrap !important;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, transform .12s ease;
+  box-sizing: border-box;
+}
+.gh-btn:active { transform: translateY(1px); }
+.gh-btn-primary {
+  background: var(--primary) !important;
+  color: var(--on-primary, #ffffff) !important;
+  border: 1px solid transparent !important;
+}
+.gh-btn-primary:hover {
+  filter: brightness(0.94);
+}
+.gh-btn-secondary {
+  background: var(--panel) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border-strong, var(--line)) !important;
+}
+.gh-btn-secondary:hover {
+  background: var(--inset) !important;
+  border-color: var(--primary) !important;
+}
+
+@media (max-width: 720px) {
+  .card.gh-feedback-card {
+    flex-direction: row !important;
+    gap: 12px !important;
+    padding: 16px !important;
+  }
+  .gh-feedback-icon { width: 40px !important; height: 40px !important; flex: 0 0 40px !important; border-radius: 11px !important; }
+  .gh-feedback-title { font-size: 15px !important; }
+  p.gh-feedback-desc { font-size: 12.5px !important; line-height: 1.65 !important; }
+  .gh-feedback-actions {
+    justify-content: flex-end !important;
+    gap: 8px !important;
+  }
+  .gh-btn { height: 34px !important; min-height: 34px !important; padding: 5px 12px !important; font-size: 12.5px !important; }
+}
+@media (max-width: 420px) {
+  .gh-feedback-actions .gh-btn { flex: 1 1 calc(50% - 4px); font-size: 12px !important; padding: 5px 8px !important; }
+}

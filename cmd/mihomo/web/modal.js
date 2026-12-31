@@ -12,9 +12,9 @@
   function dialogCssHref() {
     var base = (MH.base || '/api/v1/rpkg-ui/mihomo').replace(/\/+$/, '');
     try {
-      return new URL(base + '/dialog.css?v=93', window.location.origin).href;
+      return new URL(base + '/dialog.css?v=105', window.location.origin).href;
     } catch (_) {
-      return base + '/dialog.css?v=93';
+      return base + '/dialog.css?v=105';
     }
   }
 
@@ -90,37 +90,56 @@
   function positionMenu(wrap, menu, menuDoc) {
     var btn = wrap.querySelector('.select-trigger');
     if (!btn) return;
-    var isInDialog = !!(menuDoc && menuDoc !== d) || !!(menu.parentNode && menu.parentNode.tagName === 'DIALOG');
-    var winForVp = window;
-    if (isInDialog && window.parent && window.parent !== window) {
-      try { if (window.parent.innerWidth) winForVp = window.parent; } catch (_) {}
+    var isHostDialog = !!(menu.parentNode && menu.parentNode.tagName === 'DIALOG');
+    // Determine the physically visible viewport (host top window when seamless iframe).
+    var hostWin = window;
+    if (window.parent && window.parent !== window) {
+      try { if (window.parent.innerWidth && window.parent.innerHeight) hostWin = window.parent; } catch (_) {}
     }
-    var vw = winForVp.innerWidth || window.innerWidth;
-    var vh = winForVp.innerHeight || window.innerHeight;
+    var vw = hostWin.innerWidth || window.innerWidth;
+    var vh = hostWin.innerHeight || window.innerHeight;
+
+    // Compute trigger rect in host top-window client coordinates.
     var r = btn.getBoundingClientRect();
-    if (isInDialog && winForVp !== window) {
-      // Convert iframe-relative trigger rect into top-frame client coordinates.
+    var fr = { left: 0, top: 0 };
+    if (hostWin !== window) {
       try {
-        var fr = window.frameElement.getBoundingClientRect();
-        r = { left: r.left + fr.left, right: r.right + fr.left, top: r.top + fr.top, bottom: r.bottom + fr.top, width: r.width };
+        var frect = window.frameElement.getBoundingClientRect();
+        fr.left = frect.left;
+        fr.top = frect.top;
       } catch (_) {}
     }
+    var hostLeft = r.left + fr.left;
+    var hostTop = r.top + fr.top;
+    var hostBottom = r.bottom + fr.top;
+
     var menuW = Math.min(Math.max(r.width, Math.min(160, vw - 16)), vw - 16);
-    var availBelow = vh - r.bottom - 8;
-    var availAbove = r.top - 8;
-    var openUp = availBelow < 200 && availAbove > availBelow;
+    // Reserve bottom space for host floating dock on phones so menus never open under it.
+    var bottomReserve = vw <= 720 ? 76 : 12;
+    var usableBottom = vh - bottomReserve;
+    var availBelow = usableBottom - hostBottom - 6;
+    var availAbove = hostTop - 8;
+    var openUp = availBelow < 180 && availAbove > availBelow;
     var maxH = Math.max(120, Math.min(280, (openUp ? availAbove : availBelow) - 6));
-    menu.style.left = Math.max(8, Math.min(r.left, vw - menuW - 8)) + 'px';
+
+    // Apply width/maxHeight first, then measure real rendered height for exact upward placement.
     menu.style.width = menuW + 'px';
     menu.style.minWidth = menuW + 'px';
     menu.style.maxHeight = maxH + 'px';
-    menu.style.bottom = '';
+    menu.style.bottom = 'auto';
+
+    var hostMenuLeft = Math.max(8, Math.min(hostLeft, vw - menuW - 8));
+    var hostMenuTop;
     if (openUp) {
-      menu.style.top = 'auto';
-      menu.style.bottom = Math.max(8, vh - r.top + 6) + 'px';
+      var mh = menu.offsetHeight || maxH;
+      hostMenuTop = Math.max(8, hostTop - mh - 6);
     } else {
-      menu.style.top = Math.max(8, Math.min(r.bottom + 6, vh - 120)) + 'px';
+      hostMenuTop = Math.max(8, Math.min(hostBottom + 6, usableBottom - maxH - 4));
     }
+
+    // Convert host-window coordinates into iframe-local fixed coordinates using top/left only.
+    menu.style.left = (hostMenuLeft - fr.left) + 'px';
+    menu.style.top = (hostMenuTop - fr.top) + 'px';
   }
 
   function syncTriggerLabel(sel, wrap) {
@@ -261,9 +280,15 @@
       };
       setTimeout(function () {
         window.addEventListener('scroll', onWinScroll, true);
+        try {
+          if (window.parent && window.parent !== window) window.parent.addEventListener('scroll', onWinScroll, true);
+        } catch (_) {}
       }, 0);
       wrap._mhCleanup = function () {
         window.removeEventListener('scroll', onWinScroll, true);
+        try {
+          if (window.parent && window.parent !== window) window.parent.removeEventListener('scroll', onWinScroll, true);
+        } catch (_) {}
       };
     });
 
@@ -321,6 +346,40 @@
           sel.style.display = '';
         });
       }
+      // Restore footer buttons & hints back into the form template before returning it to hidden #src-*
+      var foot = dlg.querySelector('.modal-foot');
+      if (wrap && foot) {
+        var btnRow = foot.querySelector('.modal-foot-btns');
+        var origActions = foot._mhActionsEl;
+        if (btnRow && origActions) {
+          while (btnRow.firstChild) origActions.appendChild(btnRow.firstChild);
+          var origParent = foot._mhActionsParent;
+          if (origParent && origParent.parentNode !== null || origParent === wrap || (origParent && origParent.closest && origParent.closest('#src-'))) {
+            var nextSib = foot._mhActionsNextSib;
+            if (nextSib && nextSib.parentNode === origParent) origParent.insertBefore(origActions, nextSib);
+            else origParent.appendChild(origActions);
+          } else {
+            wrap.appendChild(origActions);
+          }
+        } else if (btnRow && !origActions) {
+          btnRow.className = 'actions' + (btnRow.classList.contains('between') ? ' between' : '');
+          wrap.appendChild(btnRow);
+        }
+        var hintBox = foot.querySelector('.modal-foot-hints');
+        if (hintBox) {
+          Array.prototype.slice.call(hintBox.children).forEach(function (hn) {
+            var hp = hn._mhHintOrigParent || origActions || wrap;
+            var hnext = hn._mhHintNext;
+            hn.classList.remove('modal-foot-hint-line', 'modal-foot-top-desc');
+            if (hp) {
+              if (hnext && hnext.parentNode === hp) hp.insertBefore(hn, hnext);
+              else if (hn.classList.contains('modal-foot-top-desc') || hp === origActions) hp.insertBefore(hn, origActions && origActions.parentNode === hp ? origActions : null);
+              else hp.appendChild(hn);
+            }
+          });
+        }
+      }
+      if (wrap) { Array.prototype.forEach.call(wrap.querySelectorAll('.mh-hidden-empty-row'), function (el) { el.classList.remove('mh-hidden-empty-row'); }); }
       if (wrap && srcBox) srcBox.appendChild(wrap);
     }
     try { dlg.close(); } catch (_) {}
@@ -365,6 +424,138 @@
       if (all[i].id === id) return all[i];
     }
     return null;
+  }
+
+  function formInnerInsertHint(wrap, hn, btnRow) {
+    if (btnRow && btnRow.parentNode) btnRow.parentNode.insertBefore(hn, btnRow);
+    else wrap.appendChild(hn);
+  }
+
+  // Build a dedicated non-scrolling footer bar holding operation buttons (and hint text above buttons).
+  function attachModalFooter(inner, body, formWrap, fallbackClose) {
+    var actions = null;
+    if (formWrap) {
+      var list = formWrap.querySelectorAll('.actions');
+      if (list.length) actions = list[list.length - 1];
+    }
+    var doc = inner.ownerDocument || document;
+    var foot = doc.createElement('footer');
+    foot.className = 'modal-foot';
+    var hintBox = doc.createElement('div');
+    hintBox.className = 'modal-foot-hints';
+    var hintsAdded = 0;
+
+    if (actions) {
+      foot._mhActionsParent = actions.parentNode;
+      foot._mhActionsNextSib = actions.nextSibling;
+      // Move non-button hint spans (e.g. .mini-muted, .muted) above the buttons inside footer
+      var hintNodes = [];
+      Array.prototype.slice.call(actions.children).forEach(function (ch) {
+        if (ch.classList && (ch.classList.contains('mini-muted') || ch.classList.contains('muted') || ch.classList.contains('hint'))) {
+          hintNodes.push(ch);
+        }
+      });
+      hintNodes.forEach(function (n) {
+        n._mhHintParent = n._mhHintWasDirectChildOfActions ? actions : (n.parentNode || n._mhHintParent);
+        n._mhHintOrigParent = n.parentNode;
+        n._mhHintNext = n.nextSibling;
+        if (n.parentNode) n.parentNode.removeChild(n);
+        n.classList.add('modal-foot-hint-line');
+        hintBox.appendChild(n);
+        hintsAdded++;
+      });
+      foot.appendChild(hintBox);
+      var btnRow = doc.createElement('div');
+      btnRow.className = 'modal-foot-btns';
+      if (actions.classList.contains('between')) btnRow.classList.add('between');
+      while (actions.firstChild) btnRow.appendChild(actions.firstChild);
+      foot.appendChild(btnRow);
+      foot._mhActionsEl = actions;
+      // If footer buttons contain ONLY a single "关闭" button (top-right X already closes), hide it.
+      var allBtns = btnRow.querySelectorAll('button');
+      if (allBtns.length === 1) {
+        var onlyTxt = (allBtns[0].textContent || '').replace(/\s+/g, '').trim();
+        if (onlyTxt === '关闭' || allBtns[0].hasAttribute('data-dlg-cancel')) {
+          btnRow.classList.add('mh-btns-hidden');
+        }
+      }
+    } else {
+      foot.classList.add('mh-foot-hidden');
+    }
+
+    // Extract trailing static hint paragraph directly above the footer (e.g. #groupPickHint or #dlLiveHint)
+    var formInner = formWrap && formWrap.firstElementChild ? formWrap.firstElementChild : formWrap;
+    if (formInner && formInner.children && formInner.children.length > 1) {
+      var lastEl = formInner.lastElementChild;
+      // Scan last 2 elements before footer for standalone muted notes (.mini-muted with id, or .hint)
+      var cand = formInner.children[formInner.children.length - 2];
+      [lastEl, cand].forEach(function (el) {
+        if (!el || el.nodeType !== 1) return;
+        if (el.classList.contains('actions') || el.classList.contains('m-table-wrap') || el.classList.contains('sub-grid-2') || el.classList.contains('list-stack')) return;
+        if (el.tagName === 'P' && (el.classList.contains('hint') || el.classList.contains('mini-muted')) && !hintsAdded) {
+          // Leave scrollable .hint blue long instructions in body if helpful, only move short 1-line mini-muted footnotes
+          if (el.classList.contains('mini-muted') && (el.id || (el.textContent || '').length < 70)) {
+            if (el.parentNode) el.parentNode.removeChild(el);
+            hintBox.insertBefore(el, hintBox.firstChild);
+            hintsAdded++;
+          }
+        }
+      });
+    }
+
+    // Move long descriptive paragraphs from the top of list-type modals down above the close button in footer.
+    if (formWrap) {
+      var extraSelectors = [
+        '.sub-list-head .sub-list-desc',
+        '.sub-update-bar > .mini-muted',
+        '.row.wrap.between > .mini-muted'
+      ];
+      var movedTops = [];
+      extraSelectors.forEach(function (sel) {
+        Array.prototype.slice.call(formWrap.querySelectorAll(sel)).forEach(function (el) {
+          if (movedTops.indexOf(el) >= 0) return;
+          var txt = (el.textContent || '').replace(/\s+/g, '');
+          if (txt.length < 25) return;
+          // Only move if its parent row is a top header bar (contains buttons) or it's inside .sub-list-head / .sub-update-bar
+          movedTops.push(el);
+        });
+      });
+      movedTops.forEach(function (el) {
+        el._mhHintOrigParent = el.parentNode;
+        el._mhHintNext = el.nextSibling;
+        if (el.parentNode) el.parentNode.removeChild(el);
+        el.classList.add('modal-foot-hint-line', 'modal-foot-top-desc');
+        hintBox.appendChild(el);
+        hintsAdded++;
+      });
+      // If a header row became empty after removing its desc text, remove that empty wrapper from layout (keep for restore via class)
+      Array.prototype.slice.call(formWrap.querySelectorAll('.row.between, .sub-list-head')).forEach(function (rw) {
+        if (rw.children.length === 0 && !rw.textContent.trim()) {
+          rw.classList.add('mh-hidden-empty-row');
+        }
+      });
+      var hasVisibleHint = false;
+      Array.prototype.slice.call(hintBox.children).forEach(function (c) {
+        if ((c.textContent || '').trim()) hasVisibleHint = true;
+      });
+      var hasVisibleBtn = btnRow && !btnRow.classList.contains('mh-btns-hidden') && btnRow.children.length > 0;
+      if (!hasVisibleHint && !hasVisibleBtn) foot.classList.add('mh-foot-hidden');
+    }
+
+    // Wire fallback cancel/close buttons that came from fallback generation
+    if (fallbackClose && actions && !foot.querySelector('[data-dlg-cancel]')) {
+      var closeB = document.createElement('button');
+      closeB.type = 'button';
+      closeB.className = 'btn';
+      closeB.textContent = '关闭';
+      closeB.setAttribute('data-dlg-cancel', '');
+      foot.classList.remove('mh-foot-hidden');
+      foot.querySelector('.modal-foot-btns').classList.remove('mh-btns-hidden');
+      foot.querySelector('.modal-foot-btns').insertBefore(closeB, foot.querySelector('.modal-foot-btns').firstChild);
+    }
+
+    inner.appendChild(foot);
+    return foot;
   }
 
   function openHostModal(srcKey, title, wide) {
@@ -415,6 +606,7 @@
     body.appendChild(formWrap);
     inner.appendChild(head);
     inner.appendChild(body);
+    attachModalFooter(inner, body, formWrap, false);
     dlg.appendChild(inner);
 
     // Only explicit close button / cancel / Esc closes dialogs — never close on backdrop click.
@@ -423,16 +615,17 @@
     hd.body.appendChild(dlg);
     hostModalStack.push(rec);
     try { dlg.showModal(); } catch (_) {}
+    setTimeout(function () { try { if (d.activeElement === closeBtn || hd.activeElement === closeBtn) closeBtn.blur(); } catch (_) {} }, 0);
 
-    Array.prototype.forEach.call(body.querySelectorAll('select'), function (sel) {
+    Array.prototype.forEach.call(dlg.querySelectorAll('select'), function (sel) {
       sel.dataset.zpDone = '';
       enhanceSelect(sel, true);
     });
-    Array.prototype.forEach.call(body.querySelectorAll('textarea'), function (ta) {
+    Array.prototype.forEach.call(dlg.querySelectorAll('textarea'), function (ta) {
       autoResizeTextarea(ta);
       ta.oninput = function () { autoResizeTextarea(ta); };
     });
-    Array.prototype.forEach.call(body.querySelectorAll('[data-dlg-cancel]'), function (b) {
+    Array.prototype.forEach.call(dlg.querySelectorAll('[data-dlg-cancel]'), function (b) {
       b.onclick = function () { cleanupHostDialogRecord(rec); };
     });
     return dlg;
@@ -489,18 +682,28 @@
 
     head.appendChild(h2);
     head.appendChild(closeBtn);
-    actions.appendChild(cancelBtn);
+    if (!opts.infoOnly) actions.appendChild(cancelBtn);
     actions.appendChild(okBtn);
+    if (opts.infoOnly) actions.classList.add('info-actions');
     body.appendChild(msg);
-    body.appendChild(actions);
+
+    var foot = hd.createElement('footer');
+    foot.className = 'modal-foot';
+    var footBtns = hd.createElement('div');
+    footBtns.className = 'modal-foot-btns' + (opts.infoOnly ? ' info-actions' : '');
+    while (actions.firstChild) footBtns.appendChild(actions.firstChild);
+    foot.appendChild(footBtns);
+
     inner.appendChild(head);
     inner.appendChild(body);
+    inner.appendChild(foot);
     dlg.appendChild(inner);
 
     dlg.addEventListener('cancel', function (ev) { ev.preventDefault(); closeDialog(); });
 
     hd.body.appendChild(dlg);
     try { dlg.showModal(); } catch (_) {}
+    setTimeout(function () { try { if (d.activeElement === closeBtn || hd.activeElement === closeBtn) closeBtn.blur(); } catch (_) {} }, 0);
   }
 
   function initAllCustomSelects() {

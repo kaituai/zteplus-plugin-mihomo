@@ -113,6 +113,7 @@
         '<option value="name"' + (curSort === 'name' ? ' selected' : '') + '>排序：名称</option>' +
         '</select>';
       html += '<button type="button" class="btn mini-btn test-g-btn" data-group="' + esc(g.name) + '">测延迟</button>';
+      html += '<div class="g-ops-grid">';
       html += '<button type="button" class="btn mini-btn bw-g-btn" data-group="' + esc(g.name) + '" title="独立测速通道实测本组节点下载带宽，不影响当前选中出口">测带宽</button>';
       html += '<button type="button" class="btn mini-btn exit-g-btn" data-group="' + esc(g.name) + '" title="探测本组节点真实落地出口 IP 与国家/运营商归属">查落地</button>';
       if (isSelect) {
@@ -123,7 +124,7 @@
       if (!isBuiltin) {
         html += '<button type="button" class="btn mini-btn btn-del-red g-del-btn" data-group="' + esc(g.name) + '">删除</button>';
       }
-      html += '</div></div>';
+      html += '</div></div></div>';
 
       html += '<div class="node-grid">';
       all.forEach(function (m) {
