@@ -1059,6 +1059,16 @@
     }
   }
 
+  function policyModeRadios() {
+    var list = [];
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="rpPolicyMode"]'), function (r) { list.push(r); });
+    var hd = MH.getHostDoc ? MH.getHostDoc() : null;
+    if (hd && hd !== document) {
+      Array.prototype.forEach.call(hd.querySelectorAll('input[name="rpPolicyMode"]'), function (r) { if (list.indexOf(r) < 0) list.push(r); });
+    }
+    return list;
+  }
+
   function openRulePolicyModal() {
     MH.api('api/core-settings').then(function (cs) {
       return Promise.all([Promise.resolve(cs), MH.ensureGroupNames ? MH.ensureGroupNames() : Promise.resolve()]).then(function () {
@@ -1066,7 +1076,7 @@
         MH.fillTargets(sel, lastRulePolicyState.target || cs.default_target || 'DIRECT', true);
         sel.value = cs.default_target || state.defaultTarget || 'DIRECT';
         var m = lastRulePolicyState.mode || 'custom';
-        Array.prototype.forEach.call(d.querySelectorAll('input[name="rpPolicyMode"]'), function (r) {
+        Array.prototype.forEach.call(policyModeRadios(), function (r) {
           r.checked = (r.value === m);
         });
         if ($('txtRulePolicyExcept')) $('txtRulePolicyExcept').value = (cs.direct_overrides || []).join('\n');
@@ -1082,7 +1092,7 @@
       $('btnSaveRulePolicy').onclick = function () {
         var btn = $('btnSaveRulePolicy');
         var chosen = 'custom';
-        Array.prototype.forEach.call(d.querySelectorAll('input[name="rpPolicyMode"]'), function (r) { if (r.checked) chosen = r.value; });
+        Array.prototype.forEach.call(policyModeRadios(), function (r) { if (r.checked) chosen = r.value; });
         var raw = ($('txtRulePolicyExcept') && $('txtRulePolicyExcept').value) || '';
         var overs = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s && s.indexOf('#') !== 0; });
         var target = ($('rpPolicyDefaultSel') && $('rpPolicyDefaultSel').value) || 'DIRECT';
