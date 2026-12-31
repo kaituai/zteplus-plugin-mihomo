@@ -329,12 +329,13 @@
 
   function closeHostModal(srcKey) {
     if (srcKey) {
+      // Only close dialogs matching srcKey; NEVER fall through to closing the top stack item.
       for (var i = hostModalStack.length - 1; i >= 0; i--) {
-        if (hostModalStack[i].srcKey === srcKey) {
+        if (hostModalStack[i] && hostModalStack[i].srcKey === srcKey) {
           cleanupHostDialogRecord(hostModalStack[i]);
-          return;
         }
       }
+      return;
     }
     if (hostModalStack.length) {
       cleanupHostDialogRecord(hostModalStack[hostModalStack.length - 1]);
@@ -343,6 +344,27 @@
 
   function closeAllHostModals() {
     while (hostModalStack.length) closeHostModal();
+  }
+
+  // getHostModalEl finds an element strictly inside the currently open dialog for srcKey
+  // (never inside hidden #src-* templates, and never inside another modal).
+  function getHostModalEl(srcKey, id) {
+    for (var i = hostModalStack.length - 1; i >= 0; i--) {
+      var rec = hostModalStack[i];
+      if (rec && !rec.closed && rec.srcKey === srcKey && rec.dlg) {
+        return rec.dlg.querySelector('#' + id) || rec.dlg.querySelector('[data-modal-id="' + id + '"]') || findByIdInRoot(rec.dlg, id);
+      }
+    }
+    return null;
+  }
+
+  function findByIdInRoot(root, id) {
+    if (!root || !root.querySelectorAll) return null;
+    var all = root.querySelectorAll('[id]');
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].id === id) return all[i];
+    }
+    return null;
   }
 
   function openHostModal(srcKey, title, wide) {
@@ -523,6 +545,7 @@
   MH.openHostModal = openHostModal;
   MH.closeHostModal = closeHostModal;
   MH.closeAllHostModals = closeAllHostModals;
+  MH.getHostModalEl = getHostModalEl;
   MH.askConfirm = askConfirm;
   MH.enhanceSelect = enhanceSelect;
   MH.refreshAllCustomSelects = refreshAllCustomSelects;
