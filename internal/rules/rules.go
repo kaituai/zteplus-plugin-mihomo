@@ -546,7 +546,12 @@ func Compile(s config.Settings) CompileOutput {
 		globalFilter = append(globalFilter, "MATCH,fake-ip")
 		fakeFilterRaw = globalFilter
 	default:
-		if dtTailDirect {
+		// Per-device `oversea` (海外代理·国内直连) relies on DNS Fake-IP to route overseas traffic into
+		// mihomo (Issue #7, v1.4.11 removed blanket TCP REDIRECT for FFE offload). With `DefaultTarget=DIRECT`
+		// the default tail would be `MATCH,real-ip`, leaking overseas domains not in rs-gfw to direct real IPs
+		// (blocked -> ERR_CONNECTION_RESET). When any `oversea` policy exists, all non-real-ip (domestic/custom)
+		// domains receive Fake-IP and enter mihomo, where overseaCIDR rules and direct rules decide the exit.
+		if dtTailDirect && !(hasOversea && s.CoreMode == config.CoreModeRule) {
 			fakeFilterRaw = append(fakeFilterRaw, "MATCH,real-ip")
 		} else {
 			fakeFilterRaw = append(fakeFilterRaw, "MATCH,fake-ip")

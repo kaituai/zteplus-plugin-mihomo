@@ -139,7 +139,7 @@ func TestNodeIdentityFingerprintHashed(t *testing.T) {
 	}
 }
 
-func TestWriteConfigFileSkipsRedundantReadySubProxies(t *testing.T) {
+func TestWriteConfigFileMaterializesAllPoolProxiesForDelay(t *testing.T) {
 	dir := t.TempDir()
 	provDir := filepath.Join(dir, "core-data", "providers")
 	if err := os.MkdirAll(provDir, 0o755); err != nil {
@@ -184,8 +184,8 @@ func TestWriteConfigFileSkipsRedundantReadySubProxies(t *testing.T) {
 	for _, p := range doc.Proxies {
 		topNames[p["name"].(string)] = true
 	}
-	if topNames["HK-1"] {
-		t.Fatalf("non-colliding ready file-provider node HK-1 should not be duplicated in top-level proxies")
+	if !topNames["HK-1"] {
+		t.Fatalf("pool nodes must be present in top-level proxies so /proxies/{name}/delay works for unassigned pool nodes, got: %v", topNames)
 	}
 	if !topNames["Shared · SubA"] || !topNames["Shared · SubB"] {
 		t.Fatalf("collision-renamed nodes must be present in top-level proxies, got: %v", topNames)

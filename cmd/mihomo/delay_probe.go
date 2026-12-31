@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,7 +57,40 @@ func (a *App) handlePoolDelayBatch(w http.ResponseWriter, r *http.Request) {
 	a.mu.RUnlock()
 	ctx, cancel := context.WithTimeout(r.Context(), delayTimeoutBudget(len(req.Names), 5000))
 	defer cancel()
+	// Fast path: probe immediately; for any node that returns 0 (not found in kernel /proxies),
+	// ensure the latest pool is materialized via one applyEngine sync and retry once (Issue #7 follow-up:
+	// newly imported unassigned nodes were not in kernel /proxies before materialization fix).
 	delays := a.probeDelaysBounded(ctx, req.Names, testURL, 5000)
+	var missing []string
+	for _, n := range req.Names {
+		if d, ok := delays[n]; ok && d == 0 {
+			missing = append(missing, n)
+		}
+	}
+	if len(missing) > 0 && ctx.Err() == nil {
+		if raw, err := a.client.ProxiesRaw(ctx); err == nil {
+			missingInCore := false
+			for _, n := range missing {
+				if !strings.Contains(string(raw), `"`+n+`"`) {
+					missingInCore = true
+					break
+				}
+			}
+			if missingInCore {
+				syncCtx, syncCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				syncErr := a.applyEngine(syncCtx)
+				syncCancel()
+				if syncErr == nil && ctx.Err() == nil {
+					retry := a.probeDelaysBounded(ctx, missing, testURL, 5000)
+					for k, v := range retry {
+						if v > 0 {
+							delays[k] = v
+						}
+					}
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "delays": delays, "tested": len(req.Names)})
 }
 

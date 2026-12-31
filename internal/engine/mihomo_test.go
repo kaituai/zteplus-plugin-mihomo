@@ -30,6 +30,46 @@ func TestFakeIPRangeAvoidsGithubBoostSubnet(t *testing.T) {
 	}
 }
 
+func TestBenchSpeedUsesMaterializedPoolProxies(t *testing.T) {
+	s := config.Default()
+	opts := BuildOptions{
+		ExtraProxies: map[string]nodes.Proxy{
+			"未分组节点A": {"name": "未分组节点A", "type": "ss", "server": "1.2.3.4", "port": 8388},
+		},
+	}
+	raw, _, err := BuildMihomoConfigWithOptions(s, nil, "127.0.0.1:44077", 17890, 7892, 1058, 19097, "sec", opts)
+	if err != nil {
+		t.Fatalf("build config failed: %v", err)
+	}
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []map[string]any `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	foundTop := false
+	for _, p := range doc.Proxies {
+		if p["name"] == "未分组节点A" {
+			foundTop = true
+		}
+	}
+	if !foundTop {
+		t.Fatalf("materialized pool node must appear in top-level proxies for /proxies/{name}/delay")
+	}
+	for _, g := range doc.Groups {
+		if g["name"] == GroupSpeedBench {
+			if _, hasUse := g["use"]; hasUse {
+				t.Fatalf("BENCH-SPEED must not duplicate provider instances via use when poolExtra is materialized: %v", g)
+			}
+			members, _ := g["proxies"].([]any)
+			if len(members) != 1 || members[0] != "未分组节点A" {
+				t.Fatalf("BENCH-SPEED must list materialized pool node, got %v", g["proxies"])
+			}
+		}
+	}
+}
+
 func TestBuildMihomoConfigSecurityAndGroups(t *testing.T) {
 	s := config.Default()
 	s.SubProviders = []config.SubProvider{

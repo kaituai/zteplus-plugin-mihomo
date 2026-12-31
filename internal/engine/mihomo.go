@@ -289,12 +289,24 @@ func BuildMihomoConfigWithOptions(s config.Settings, manualProxies []nodes.Proxy
 	})
 
 	// Isolated benchmark group (used exclusively by companion loopback mixed-port traffic).
+	// When pool nodes are materialized at top-level (finalTopMap), reference them directly so the core
+	// never instantiates duplicate provider-only adapters just for benchmarking; otherwise fall back
+	// to manual names / provider `use`.
 	benchMembers := append([]string(nil), manualNames...)
+	if len(poolExtra) > 0 {
+		benchMembers = nil
+		for n := range poolExtra {
+			if n != "DIRECT" && n != "REJECT" && finalTopMap[n] != nil {
+				benchMembers = appendUniqueStr(benchMembers, n)
+			}
+		}
+		sort.Strings(benchMembers)
+	}
 	if len(benchMembers) == 0 {
 		benchMembers = []string{"DIRECT"}
 	}
 	benchItem := map[string]any{"name": GroupSpeedBench, "type": "select", "proxies": benchMembers}
-	if len(activeProviderIDs) > 0 {
+	if len(activeProviderIDs) > 0 && len(poolExtra) == 0 {
 		benchItem["use"] = activeProviderIDs
 	}
 	proxyGroups = append(proxyGroups, benchItem)

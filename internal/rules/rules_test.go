@@ -104,6 +104,11 @@ func TestDevicePoliciesPriorityAndKeywordRule(t *testing.T) {
 	if len(out.OverseaSrcCIDRs) != 1 || out.OverseaSrcCIDRs[0] != "10.10.0.17/32" {
 		t.Fatalf("expected oversea src CIDR 10.10.0.17/32, got %v", out.OverseaSrcCIDRs)
 	}
+	// With oversea device policy + DefaultTarget=DIRECT, Fake-IP tail must be MATCH,fake-ip so overseas
+	// domains outside rs-gfw still get Fake-IP and enter tunnel instead of leaking to polluted direct IPs.
+	if last := out.FakeIPFilter[len(out.FakeIPFilter)-1]; last != "MATCH,fake-ip" {
+		t.Fatalf("expected MATCH,fake-ip tail when oversea policy active with DefaultTarget=DIRECT, got %q", last)
+	}
 	_, kwTarget, kwFake := Diagnose(s, "api.openai.com")
 	if kwTarget != "PROXY" || !kwFake {
 		t.Fatalf("expected keyword rule match for api.openai.com, got %s %v", kwTarget, kwFake)

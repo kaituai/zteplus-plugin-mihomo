@@ -561,12 +561,12 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		}
 	}
 	extra := map[string]nodes.Proxy{}
-	// Only materialize into top-level `proxies` when needed:
-	// - explicitly referenced by a group or chain proxy (including chain front/virtual nodes),
-	// - renamed due to cross-subscription name collision (disp != raw, so /proxies/{disp}/delay never 404s),
-	// - or from a subscription whose file provider is not ready on tmpfs.
-	// Non-colliding subscription nodes in ready file providers are already loaded by mihomo via `proxy-providers`
-	// (attached to BENCH-SPEED), avoiding double-instantiating hundreds of proxies in 64MiB core RAM.
+	// Materialize ALL pool nodes into top-level `proxies` so every pool node (including unassigned
+	// subscription nodes not referenced by any group) is resolvable at `/proxies/{name}/delay`.
+	// Previously only group-referenced/colliding nodes were materialized, causing `/proxies/{name}/delay`
+	// to return 404 (all timeouts) for pool "全池测速" and group picker batch delay tests (Issue #7 follow-up).
+	// To avoid duplicate in-kernel instances, BENCH-SPEED references these top-level names directly instead
+	// of re-loading all providers via `use`.
 	reservedTopNames := map[string]bool{
 		"DIRECT": true, "REJECT": true, "GLOBAL": true, "SUB-UPDATE": true, engine.GroupSpeedBench: true,
 	}
@@ -577,10 +577,7 @@ func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 		if name == "" || reservedTopNames[name] {
 			continue
 		}
-		src := snap.SourceByKey[name]
-		if src == "manual" || referenced[name] || snap.CollisionKeys[name] || (src != "" && !readySubs[src]) {
-			extra[name] = cloneNodeMap(p)
-		}
+		extra[name] = cloneNodeMap(p)
 	}
 	opts := engine.BuildOptions{
 		ExtraProxies:   extra,
