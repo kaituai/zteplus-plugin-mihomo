@@ -22,7 +22,7 @@ func dirFreeBytes(dir string) (uint64, error) {
 func checkSpaceForCore(dir string) error {
 	avail, err := dirFreeBytes(dir)
 	if err == nil && avail > 0 && avail < leanCoreMinSpaceBytes {
-		return fmt.Errorf("系统临时分区剩余空间不足（可用 %.1f MiB，放置低内存原生内核约需 36 MiB，建议保留至少 44 MiB 余量）", float64(avail)/1048576.0)
+		return fmt.Errorf("系统临时分区剩余空间不足（可用 %.1f MiB，放置内置精简内核约需 9 MiB，建议保留至少 14 MiB 余量）", float64(avail)/1048576.0)
 	}
 	return nil
 }

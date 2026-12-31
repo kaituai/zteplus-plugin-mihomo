@@ -568,7 +568,7 @@ func (a *App) handleCoreVersionUpdate(w http.ResponseWriter, r *http.Request) {
 				}
 				upgState.mu.Unlock()
 			})
-			if derr == nil && rawSz > 10*1024*1024 {
+			if derr == nil && rawSz >= minCoreELFSizeBytes {
 				downloaded = true
 				break
 			}
@@ -678,7 +678,7 @@ func (a *App) handleCoreVersionUpload(w http.ResponseWriter, r *http.Request) {
 		upgState.Message = fmt.Sprintf("正在暂存并校验本地内核：%.1f MB", float64(got)/1048576.0)
 		upgState.mu.Unlock()
 	})
-	if werr != nil || rawSize < 10*1024*1024 {
+	if werr != nil || rawSize < minCoreELFSizeBytes {
 		_ = os.Remove(stagePath)
 		if werr == nil {
 			werr = fmt.Errorf("内核文件解压后体积过小（%.1f MB），非完整 mihomo 二进制", float64(rawSize)/1048576.0)

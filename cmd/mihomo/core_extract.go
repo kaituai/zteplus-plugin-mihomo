@@ -15,12 +15,27 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-// Lean uncompressed mihomo ARM64 ELF is ~35.06 MiB (36,765,820 bytes); keep generous tmpfs headroom.
+// Bundled lean core is now UPX-packed (~8.3 MiB on tmpfs vs 35.06 MiB uncompressed); UPX self-extracts in RAM.
 const (
-	leanCoreELFSize       = 36765820
-	leanCoreMinSpaceBytes = 44 * 1024 * 1024
-	stageMinFreeBytes     = 18 * 1024 * 1024
+	minCoreELFSizeBytes   = 4 * 1024 * 1024
+	leanCoreELFSize       = 36765820 // legacy uncompressed lean ELF size (kept for tests/back-compat)
+	leanCoreMinSpaceBytes = 14 * 1024 * 1024
+	stageMinFreeBytes     = 12 * 1024 * 1024
 )
+
+// cleanupExtractedCoreELF removes the unpacked mihomo core binary from tmpfs so stopping the plugin
+// immediately returns tmpfs capacity to host .exec-cache and firmware OTA (Issue #9).
+func cleanupExtractedCoreELF() {
+	for _, p := range []string{
+		"/var/tmp/zteplus-mihomo-core/mihomo",
+		"/var/tmp/zteplus-mihomo-core/mihomo.stamp",
+		"/var/tmp/zteplus-mihomo-core/mihomo.part",
+		"/var/tmp/zteplus-mihome-core/mihomo",
+	} {
+		_ = os.Remove(p)
+	}
+	_ = os.RemoveAll("/var/tmp/zteplus-mihomo-core/.stage")
+}
 
 // runCoreUnpackHelper is executed in a fresh child process (`companion --core-unpack <dst> <xz|gz>`)
 // spawned by run.sh or the companion. Before writing the uncompressed ELF to tmpfs, the child moves

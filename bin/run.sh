@@ -38,8 +38,8 @@ MIHOMO_SRC="${PKG_DIR}/bin/mihomo.xz"
 [ -f "${COMPANION_SRC}" ] || { echo "mihomo: missing ${COMPANION_SRC}" >&2; exit 1; }
 
 # Choose core tmpfs directory:
-#   Prefer /var/tmp/zteplus-mihomo-core (dedicated /var tmpfs, not contending with host OTA in /var/run/zteplus).
-#   First remove any stale non-matching legacy ELF there so `df` reflects real space AFTER upgrade cleanup.
+#   Prefer /var/tmp/zteplus-mihomo-core. Bundled core is now UPX-packed (~8.3 MiB on tmpfs vs 35.1 MiB before),
+#   leaving >25 MiB more tmpfs headroom for host .exec-cache and firmware OTA on small-TMPFS routers (Issue #9).
 CORE_DIR="/var/tmp/zteplus-mihomo-core"
 mkdir -p "${CORE_DIR}" 2>/dev/null || true
 
@@ -56,12 +56,12 @@ if [ -n "${CORE_XZ_SZ}" ] && [ "${CUR_CORE_STAMP}" != "${CORE_XZ_SZ}" ]; then
 fi
 
 VAR_AVAIL_KB="$(avail_kb "${CORE_DIR}")"
-# If /var/tmp free < 44 MiB (after stale cleanup), try ${RUN_DIR}/core-bin only when it has >= 50 MiB free.
-if [ "${VAR_AVAIL_KB}" -lt 44000 ] 2>/dev/null; then
+# If /var/tmp free < 14 MiB (after stale cleanup), try ${RUN_DIR}/core-bin only when it has >= 18 MiB free.
+if [ "${VAR_AVAIL_KB}" -lt 14000 ] 2>/dev/null; then
   ALT_DIR="${RUN_DIR}/core-bin"
   mkdir -p "${ALT_DIR}" 2>/dev/null || true
   ALT_AVAIL_KB="$(avail_kb "${ALT_DIR}")"
-  if [ "${ALT_AVAIL_KB}" -ge 50000 ] 2>/dev/null; then
+  if [ "${ALT_AVAIL_KB}" -ge 18000 ] 2>/dev/null; then
     CORE_DIR="${ALT_DIR}"
   fi
 fi
@@ -121,6 +121,13 @@ decompress_payload() {
     else
       xzcat < "$src" > "$tmp" 2>/tmp/.mihomo-xz.err && [ -s "$tmp" ] && ok=1
     fi
+  fi
+  # Fallback to companion's built-in pure-Go xz unpacker (works even on BusyBox without xzcat applet).
+  if [ "$ok" != "1" ] && [ -x "${SELF_DIR}/companion" ]; then
+    sh -c '
+      echo $$ > /sys/fs/cgroup/memory/cgroup.procs 2>/dev/null || true
+      "$1" --core-unpack "$2" xz < "$3" >/dev/null 2>/dev/null
+    ' _ "${SELF_DIR}/companion" "$tmp" "$src" && [ -s "$tmp" ] && ok=1
   fi
   if [ "$ok" != "1" ]; then
     for cmd in "xz -dc" "unxz -c" "/lxc/lxclower/bin/busybox xzcat"; do

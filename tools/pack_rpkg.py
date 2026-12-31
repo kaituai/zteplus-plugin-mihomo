@@ -19,6 +19,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import shutil
+import tempfile
 import tarfile
 import urllib.request
 import zipfile
@@ -234,20 +236,37 @@ def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = N
     stage["bin/companion.xz"] = xz_compress(companion_elf)
     print(f"[pack] companion raw={len(companion_elf):,} B -> xz={len(stage['bin/companion.xz']):,} B")
 
-    # Bundle uncompressed low-memory lean ELF (no UPX: file-backed code pages stay reclaimable by kernel).
+    # Bundle UPX-packed lean ELF (xz wrapper): the ELF unpacked into tmpfs is ~8.3 MiB instead of 35.1 MiB
+    # (saves ~26 MiB tmpfs so host .exec-cache for other plugins and firmware OTA have ample headroom, Issue #9).
     lean_elf = build_lean_core(MIHOMO_VERSION).read_bytes()
+    upx_cache = ROOT / ".cache" / f"mihomo-lean-arm64-upx-{MIHOMO_VERSION}"
+    if upx_cache.exists() and upx_cache.stat().st_size > 4_000_000:
+        upx_elf = upx_cache.read_bytes()
+    else:
+        upx_bin = ensure_upx_bin()
+        fd, tmp_name = tempfile.mkstemp(suffix=".elf", dir=str(ROOT / ".cache"))
+        os.close(fd)
+        tmp_upx = Path(tmp_name)
+        tmp_upx.write_bytes(lean_elf)
+        try:
+            subprocess.check_call([upx_bin, "--best", "--lzma", "--force", str(tmp_upx)], timeout=300)
+            upx_elf = tmp_upx.read_bytes()
+            if upx_elf[:4] != b"\x7fELF" or not (4_000_000 < len(upx_elf) < 20_000_000):
+                raise RuntimeError(f"unexpected UPX lean ELF size: {len(upx_elf)}")
+            shutil.copyfile(tmp_upx, upx_cache)
+        finally:
+            tmp_upx.unlink(missing_ok=True)
     if upx_gz_out is not None:
-        import io as _io
         upx_gz_out.parent.mkdir(parents=True, exist_ok=True)
-        _buf = _io.BytesIO()
+        _buf = io.BytesIO()
         with gzip.GzipFile(filename="", mode="wb", fileobj=_buf, compresslevel=9, mtime=0) as _gz:
-            _gz.write(lean_elf)
+            _gz.write(upx_elf)
         upx_gz_out.write_bytes(_buf.getvalue())
-        print(f"[pack] slim bootstrap lean core -> {upx_gz_out} ({upx_gz_out.stat().st_size:,} bytes)")
+        print(f"[pack] slim bootstrap UPX lean core .gz -> {upx_gz_out} ({upx_gz_out.stat().st_size:,} bytes)")
     if not skip_mihomo:
-        stage["bin/mihomo.xz"] = xz_compress(lean_elf)
-        stage["bin/mihomo.version"] = (MIHOMO_VERSION + "-lean\n").encode("utf-8")
-        print(f"[pack] lean mihomo raw={len(lean_elf):,} B -> xz={len(stage['bin/mihomo.xz']):,} B ({MIHOMO_VERSION} lean, uncompressed ELF)")
+        stage["bin/mihomo.xz"] = xz_compress(upx_elf)
+        stage["bin/mihomo.version"] = (MIHOMO_VERSION + "-lean-upx\n").encode("utf-8")
+        print(f"[pack] UPX lean mihomo upx={len(upx_elf):,} B -> xz={len(stage['bin/mihomo.xz']):,} B ({MIHOMO_VERSION} lean-upx)")
 
     digests = {k: sha256_hex(v) for k, v in stage.items() if k != "manifest.json"}
     manifest["files"] = digests

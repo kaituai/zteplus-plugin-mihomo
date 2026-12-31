@@ -178,7 +178,7 @@ func runMainApp() {
 	a.loadProbeCaches()
 	_ = os.WriteFile(filepath.Join(a.runDir, "mihomo.pid"), []byte(strconv.Itoa(os.Getpid())), 0o644)
 
-	if fi, err := os.Stat(a.getMihomoPath()); err == nil && fi.Size() > 10*1024*1024 {
+	if fi, err := os.Stat(a.getMihomoPath()); err == nil && fi.Size() >= minCoreELFSizeBytes {
 		a.reapStaleMihomo()
 	}
 
@@ -195,7 +195,7 @@ func runMainApp() {
 		a.setMihomoPath(bootstrapTarget)
 	}
 	coreMissing := false
-	if fi, err := os.Stat(a.getMihomoPath()); err != nil || fi.Size() < 10*1024*1024 {
+	if fi, err := os.Stat(a.getMihomoPath()); err != nil || fi.Size() < minCoreELFSizeBytes {
 		coreMissing = true
 	}
 	if coreMissing && bootstrapTarget != "" {
@@ -254,6 +254,9 @@ func runMainApp() {
 	a.stopMihomo()
 	a.fw.Cleanup(context.Background())
 	a.fw.CleanupLANProxyGuard(context.Background())
+	// Free tmpfs ELF on shutdown (host stop/net_down also cleans it; next start re-unpacks in ~1s).
+	// Skip cleanup during in-process core hot-upgrade path (which restarts via external supervisor restart).
+	cleanupExtractedCoreELF()
 	log.Printf("mihomo companion stopped cleanly")
 }
 

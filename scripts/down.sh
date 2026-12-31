@@ -73,4 +73,17 @@ if command -v iptables >/dev/null 2>&1; then
     iptables -t "$1" -X "$3" >/dev/null 2>&1 || true
   done
 fi
+# 3. Free tmpfs space occupied by the extracted mihomo core ELF so host .exec-cache (other plugins)
+# and firmware OTA can use the full tmpfs while this plugin is stopped (Issue #9). It is re-extracted
+# on next start by bin/run.sh within ~1 second.
+for f in \
+  /var/tmp/zteplus-mihomo-core/mihomo \
+  /var/tmp/zteplus-mihomo-core/mihomo.stamp \
+  /var/tmp/zteplus-mihomo-core/mihomo.part \
+  /var/tmp/zteplus-mihome-core/mihomo \
+  "${RPKG_RUNTIME_DIR:-/var/run/zteplus/rpkg-v1/mihomo}/core-bin/mihomo" \
+  "${RPKG_RUNTIME_DIR:-/var/run/zteplus/rpkg-v1/mihomo}/core-bin/mihomo.stamp"; do
+  rm -f "$f" 2>/dev/null || true
+done
+rm -rf /var/tmp/zteplus-mihomo-core/.stage 2>/dev/null || true
 exit 0

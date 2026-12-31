@@ -23,9 +23,9 @@ import (
 const (
 	pinnedBootstrapVersion = "v1.19.36"
 	// Updated per release so slim bootstrap fetches the matching lean build.
-	bootstrapCoreAssetURL  = "https://github.com/kaituai/zteplus-plugin-mihomo/releases/download/v1.4.8/mihomo-core-arm64-lean.gz"
-	bootstrapCoreSHA256    = "bf41868f5013bd1f641ac916f692939eff363cfe8fa87da9d083e8de535ac019"
-	bootstrapELFSizeApprox = int64(36765820)
+	bootstrapCoreAssetURL  = "https://github.com/kaituai/zteplus-plugin-mihomo/releases/download/v1.4.14/mihomo-core-arm64-lean.gz"
+	bootstrapCoreSHA256    = "8abf6a460fc50e9f9d46a18956a16132f2982eec579d1cf43c77787a1b3e8623"
+	bootstrapELFSizeApprox = int64(8721888)
 	// Max ELF size accepted as a lightweight lean core (official stock ELF is 60.2 MiB / 63.1 MB decimal).
 	maxLeanELFSizeBytes = 46 * 1024 * 1024
 )
@@ -85,7 +85,7 @@ func (a *App) bootstrapCoreOnDemand(ctx context.Context, targetPath string) {
 	}
 
 	// 1) Reuse an already unpacked lean core at targetPath (avoid re-downloading on restart).
-	if sz, err := verifyELFAtPath(targetPath); err == nil && sz > 20*1024*1024 {
+	if sz, err := verifyELFAtPath(targetPath); err == nil && sz >= minCoreELFSizeBytes {
 		if sz <= maxLeanELFSizeBytes {
 			log.Printf("[bootstrap] reusing existing lean mihomo core at %s (%.1f MiB)", targetPath, float64(sz)/1048576.0)
 			a.bundledCoreVer = pinnedBootstrapVersion
@@ -101,7 +101,7 @@ func (a *App) bootstrapCoreOnDemand(ctx context.Context, targetPath string) {
 
 	// 2) Try local bundled mihomo.xz first (covers downgrades/fallbacks or locally staged packages).
 	if _, err := os.Stat(filepath.Join(a.pkgDir, "bin", "mihomo.xz")); err == nil {
-		if sz, err := verifyELFAtPath(targetPath); err == nil && sz > 20*1024*1024 && sz <= maxLeanELFSizeBytes {
+		if sz, err := verifyELFAtPath(targetPath); err == nil && sz >= minCoreELFSizeBytes && sz <= maxLeanELFSizeBytes {
 			doneMsg("已复用本地内核")
 			a.startSupervisor()
 			return
@@ -210,7 +210,7 @@ func (a *App) streamDownloadGzELF(rawURL, dstPath string, useProxy bool, httpPor
 			return fmt.Errorf("内核 ELF SHA-256 校验不匹配（期望 %s…，实得 %s…），已拒绝运行", bootstrapCoreSHA256[:12], gotSum[:12])
 		}
 	}
-	if sz < 20*1024*1024 || sz > maxLeanELFSizeBytes {
+	if sz < minCoreELFSizeBytes || sz > maxLeanELFSizeBytes {
 		_ = os.Remove(dstPath)
 		return fmt.Errorf("解压后内核体积异常（%.1f MB）", float64(sz)/1048576.0)
 	}
