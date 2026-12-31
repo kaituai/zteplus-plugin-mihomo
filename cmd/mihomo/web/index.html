@@ -886,77 +886,71 @@
   <!-- ==================== 隐藏弹窗模板容器（打开时挂入外层浏览器原生 <dialog> 全屏显示） ==================== -->
 
   <!-- 分流模式与优先直连例外弹窗（位于分流规则模块） -->
+  <!-- 分流模式与自定义域名规则主弹窗 -->
   <div id="src-rulePolicyModal" style="display:none">
     <div>
-      <div class="hint blue mb12">保留域名、私有域名与内网网段始终直连；直连例外、额外代理与自定义域名规则优先于设备策略和规则库生效。精确规则（前缀 =）优先于后缀规则，同名时直连优先。</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:12px">
-        <label class="rp-mode-card" data-rpmode="whitelist" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
-          <input type="radio" name="rpPolicyMode" value="whitelist" style="margin-top:3px">
-          <span>
-            <strong style="display:block;margin-bottom:3px">社区代理列表，其他直连</strong>
-            <span class="mini-muted">仅命中代理规则库、内置社区列表或「额外代理」的域名走代理；未命中一律真实 IP 直连（保留住宅 IP 与 FFE 满速），适合本机同时运行其它代理软件。</span>
-          </span>
-        </label>
-        <label class="rp-mode-card" data-rpmode="outside" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
-          <input type="radio" name="rpPolicyMode" value="outside" style="margin-top:3px">
-          <span>
-            <strong style="display:block;margin-bottom:3px">国内域名直连，其他代理</strong>
-            <span class="mini-muted">命中直连例外、国内域名库（CN）与内置国内直连保护的目标直连，其余未命中域名默认走兜底代理分组。</span>
-          </span>
-        </label>
-        <label class="rp-mode-card" data-rpmode="custom" style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;cursor:pointer">
-          <input type="radio" name="rpPolicyMode" value="custom" style="margin-top:3px">
-          <span>
-            <strong style="display:block;margin-bottom:3px">默认规则分流，保留直连例外</strong>
-            <span class="mini-muted">按自定义规则、场景与规则库逐条匹配，未命中走下方兜底策略；直连例外与额外代理仍高于一切规则生效。</span>
-          </span>
-        </label>
+      <div class="rp-modes" id="rpModeCards">
+        <div class="rp-mode-card" data-rp-choice="whitelist" role="radio" aria-checked="false" tabindex="0">
+          <input type="radio" name="rpPolicyMode" value="whitelist" style="position:absolute;opacity:0;pointer-events:none;width:0!important;height:0!important">
+          <div class="rp-mode-top"><span class="rp-mode-dot"></span><span class="rp-mode-title">社区代理列表，其他直连</span><span class="rp-mode-badge">当前选择</span></div>
+          <div class="rp-mode-desc">命中代理规则库或社区代理列表走代理，其余全部真实 IP 直连。适合本机同时运行其它代理软件。</div>
+        </div>
+        <div class="rp-mode-card" data-rp-choice="outside" role="radio" aria-checked="false" tabindex="0">
+          <input type="radio" name="rpPolicyMode" value="outside" style="position:absolute;opacity:0;pointer-events:none;width:0!important;height:0!important">
+          <div class="rp-mode-top"><span class="rp-mode-dot"></span><span class="rp-mode-title">国内域名直连，其他代理</span><span class="rp-mode-badge">当前选择</span></div>
+          <div class="rp-mode-desc">国内域名与直连例外走直连，其余未命中目标默认走兜底代理分组。</div>
+        </div>
+        <div class="rp-mode-card" data-rp-choice="custom" role="radio" aria-checked="false" tabindex="0">
+          <input type="radio" name="rpPolicyMode" value="custom" style="position:absolute;opacity:0;pointer-events:none;width:0!important;height:0!important">
+          <div class="rp-mode-top"><span class="rp-mode-dot"></span><span class="rp-mode-title">默认规则分流</span><span class="rp-mode-badge">当前选择</span></div>
+          <div class="rp-mode-desc">按自定义规则、场景与规则库逐条匹配，保留直连例外与额外代理优先。</div>
+        </div>
       </div>
-      <div class="row wrap" style="gap:14px;margin-bottom:12px">
-        <label id="rpCommunityBuiltinRow" class="row" style="gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="rpCommunityBuiltin"><span>启用内置社区代理列表（离线可用，无需先开远程规则库）</span></label>
-        <label class="row" style="gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="rpDirectGames"><span>游戏平台域名直连（Steam / Epic / 战网 / 主机）</span></label>
+
+      <div class="rp-list-cards">
+        <div class="rp-list-card">
+          <div class="rp-list-head">
+            <span class="rp-list-title">额外代理域名 <span class="badge blue" id="rpProxyCountBadge">0</span></span>
+            <button type="button" class="btn mini-btn" id="btnManageProxyList">管理列表 →</button>
+          </div>
+          <div class="rp-tags" id="rpProxyTagsPreview"></div>
+        </div>
+        <div class="rp-list-card">
+          <div class="rp-list-head">
+            <span class="rp-list-title">指定直连域名（直连例外） <span class="badge green" id="rpDirectCountBadge">0</span></span>
+            <button type="button" class="btn mini-btn" id="btnManageDirectList">管理列表 →</button>
+          </div>
+          <div class="rp-tags" id="rpDirectTagsPreview"></div>
+        </div>
       </div>
-      <div class="flex-2-form" style="margin-bottom:6px">
-        <label class="fld">
-          <span class="fld-head">额外代理域名 <small style="white-space:normal">强制走代理；= 表示精确匹配</small></span>
-          <textarea id="txtRulePolicyProxy" class="mono" rows="6" spellcheck="false" placeholder="example.com&#10;=api.example.com"></textarea>
-        </label>
-        <label class="fld">
-          <span class="fld-head">指定直连域名（直连例外） <small style="white-space:normal">优先级最高；= 表示精确匹配</small></span>
-          <textarea id="txtRulePolicyExcept" class="mono" rows="6" spellcheck="false" placeholder="yue.to&#10;example.com"></textarea>
-        </label>
+
+      <div class="rp-opt-row" id="rpCommunityOptRow">
+        <div>
+          <div class="rp-opt-left"><span>社区代理列表源</span><span class="badge blue" id="rpCsEnabledBadge">0 个源</span></div>
+          <div class="mini-muted" id="rpCsSummaryText" style="margin-top:4px">包含内置离线列表与自定义社区规则源</div>
+        </div>
+        <div class="row" style="gap:10px">
+          <label class="row" style="gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="rpCommunityBuiltin" checked><span>内置离线列表</span></label>
+          <button type="button" class="btn mini-btn" id="btnOpenCommunitySources">管理规则源</button>
+        </div>
       </div>
-      <div class="mini-muted" style="margin-bottom:12px">每行一个域名（也支持空格或逗号分隔），默认包含其子域名；前缀 = 表示仅精确匹配。精确规则优先于后缀规则，同名时直连优先；保留域名与私有域名始终直连。</div>
-      <div class="row wrap" style="gap:10px;margin-bottom:8px;align-items:flex-end">
-        <label class="fld" style="flex:0 0 170px;margin:0">
-          <span class="fld-head">导入本地规则集到</span>
-          <select id="rulePolicyFileTarget">
-            <option value="proxy">额外代理域名</option>
-            <option value="except">指定直连域名</option>
-          </select>
-        </label>
-        <label class="fld" style="flex:1 1 220px;margin:0">
-          <span class="fld-head">选择规则文件 <small style="white-space:normal">支持 .list / .txt / .yaml，最大 512 KiB</small></span>
-          <input type="file" id="rulePolicyFile" accept=".list,.txt,.yaml,.yml">
-        </label>
+
+      <div class="rp-opt-row">
+        <label class="rp-opt-left" style="cursor:pointer;margin:0"><input type="checkbox" id="rpDirectGames"><span>游戏平台域名直连</span><span class="mini-muted">Steam / Epic / 战网 / 主机平台优先直连</span></label>
+        <div class="row" style="gap:8px;flex-wrap:wrap" id="rpTargetRow">
+          <span class="mini-muted" id="rpPolicyTargetLabel" style="white-space:nowrap">兜底策略</span>
+          <div style="width:165px" id="rpPolicyTargetWrap"><select id="rpPolicyDefaultSel" style="width:100%"></select></div>
+        </div>
       </div>
-      <div id="rulePolicyFileResult" class="mini-muted" style="margin:0 0 12px"></div>
-      <div class="row wrap" style="gap:8px;margin-bottom:8px;align-items:flex-end">
-        <label class="fld" style="flex:1 1 240px;margin:0">
-          <span class="fld-head">测试域名或 IP 匹配 <small style="white-space:normal">按当前表单内容模拟，不保存</small></span>
-          <input type="text" id="rulePolicyTestInput" placeholder="例如 yue.to 或 chatgpt.com" spellcheck="false" autocomplete="off">
-        </label>
+
+      <div class="row wrap" style="gap:8px;margin-top:12px;align-items:center">
+        <input type="text" id="rulePolicyTestInput" placeholder="测试域名或 IP（按当前弹窗设置模拟）" spellcheck="false" autocomplete="off" style="flex:1;min-width:180px;height:34px;padding:5px 11px;font-size:12.5px">
         <button type="button" class="btn" id="btnRulePolicyTest">测试匹配</button>
       </div>
-      <div id="rulePolicyTestResult" class="mini-muted" style="margin:0 0 12px"></div>
-      <div style="margin-bottom:12px">
-        <label class="fld" style="margin:0">
-          <span class="fld-head" id="rpPolicyTargetLabel">出口分组</span>
-          <select id="rpPolicyDefaultSel"></select>
-        </label>
-      </div>
+      <div id="rulePolicyTestResult" class="mini-muted" style="margin-top:6px;min-height:18px"></div>
+
       <div class="actions between">
-        <span class="mini-muted">保存后立即热生效并自动清理 Fake-IP 缓存</span>
+        <span class="mini-muted">保存后热重载生效，自动清理 Fake-IP 缓存</span>
         <div class="row" style="gap:8px">
           <button type="button" class="btn ghost" id="btnCancelRulePolicy">取消</button>
           <button type="button" class="btn primary" id="btnSaveRulePolicy">保存并应用</button>
@@ -964,6 +958,124 @@
       </div>
     </div>
   </div>
+
+  <!-- 子窗口：域名列表管理（额外代理 / 指定直连通用） -->
+  <div id="src-ruleDomainListModal" style="display:none">
+    <div>
+      <div class="sub-list-head mb12">
+        <span class="mini-muted sub-list-desc" id="dlDescText">管理域名列表：默认匹配域名及其子域名，前缀 = 表示仅精确匹配该域名。</span>
+        <button type="button" class="btn primary mini-btn" id="btnDlAddBatch">+ 批量添加</button>
+      </div>
+      <div class="rv-toolbar">
+        <input type="search" id="dlSearchInput" placeholder="搜索域名…" autocomplete="off">
+        <select id="dlFilterKind" data-mini="1" style="width:120px">
+          <option value="all">全部类型</option>
+          <option value="exact">仅精确 (=)</option>
+          <option value="suffix">仅后缀</option>
+        </select>
+        <button type="button" class="btn mini-btn" id="btnDlImportFile">导入文件</button>
+        <input type="file" id="dlFileInput" accept=".list,.txt,.yaml,.yml" style="display:none">
+      </div>
+      <div class="mini-muted" id="dlFilterSummary" style="margin-bottom:6px"></div>
+      <div class="m-table-wrap" style="max-height:330px;overflow-y:auto">
+        <table class="m-table">
+          <thead><tr><th style="width:42px">#</th><th>域名</th><th style="width:86px">匹配方式</th><th style="width:126px;text-align:right">操作</th></tr></thead>
+          <tbody id="dlTableBody"></tbody>
+        </table>
+      </div>
+      <div id="dlBatchPanel" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--field)">
+        <div class="mini-muted" style="margin-bottom:6px">支持换行、空格或逗号分隔；可写 example.com、=api.example.com、DOMAIN-SUFFIX,x.com、DOMAIN,y.com</div>
+        <textarea id="dlBatchText" rows="5" class="mono" style="width:100%;box-sizing:border-box;padding:8px 10px;font-size:12.5px" placeholder="example.com&#10;=api.example.com"></textarea>
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:8px">
+          <button type="button" class="btn mini-btn" id="btnDlCancelBatch">取消</button>
+          <button type="button" class="btn primary mini-btn" id="btnDlConfirmBatch">添加到列表</button>
+        </div>
+      </div>
+      <div id="dlInlineEdit" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--field)">
+        <div class="row wrap" style="gap:8px">
+          <input type="text" id="dlEditDomain" placeholder="域名，如 example.com" style="flex:1;min-width:200px;height:34px;padding:5px 10px;font-size:13px">
+          <select id="dlEditKind" data-mini="1" style="width:150px">
+            <option value="suffix">后缀匹配（含子域名）</option>
+            <option value="exact">精确匹配 (=)</option>
+          </select>
+          <button type="button" class="btn primary mini-btn" id="btnDlSaveEdit">确定</button>
+          <button type="button" class="btn mini-btn" id="btnDlCancelEdit">取消</button>
+        </div>
+      </div>
+      <div class="actions between">
+        <span class="mini-muted">确认后回填主设置弹窗，需点击主弹窗「保存并应用」生效</span>
+        <button type="button" class="btn primary" id="btnDlDone">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 子窗口：社区代理列表源管理 -->
+  <div id="src-communitySourcesModal" style="display:none">
+    <div>
+      <div class="row wrap between mb12" style="gap:8px">
+        <span class="mini-muted" style="flex:1">可添加多个在线社区规则源（支持 .list / .txt / .yaml / .mrs），在白名单模式「社区代理列表，其他直连」下统一走代理。</span>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn mini-btn" id="btnCsPresets">+ 推荐源</button>
+          <button type="button" class="btn primary mini-btn" id="btnCsAddNew">+ 添加规则源</button>
+        </div>
+      </div>
+      <div class="row wrap" style="gap:8px;margin-bottom:12px">
+        <button type="button" class="btn mini-btn" id="btnCsBatchUpdate">⇅ 一键批量更新</button>
+        <span class="mini-muted" id="csBatchStatus" style="flex:1;min-width:180px"></span>
+      </div>
+      <div id="csSourceList"></div>
+      <div id="csPresetsPanel" style="display:none;margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--inset)">
+        <div class="row between" style="margin-bottom:4px">
+          <b style="font-size:13px">推荐社区规则源（点击添加）</b>
+          <button type="button" class="btn mini-btn" id="btnCsClosePresets">收起</button>
+        </div>
+        <div class="cs-preset-grid" id="csPresetGrid"></div>
+      </div>
+      <div class="actions between">
+        <span class="mini-muted">规则源改动实时生效到内核，并同步回主设置弹窗</span>
+        <button type="button" class="btn primary" id="btnCsDone">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 子窗口：添加 / 编辑社区代理规则源 -->
+  <div id="src-communitySourceEditModal" style="display:none">
+    <div>
+      <label class="fld">
+        <span class="fld-head">规则源名称</span>
+        <input type="text" id="csEditName" placeholder="例如：GFW 翻墙名单" maxlength="40">
+      </label>
+      <label class="fld">
+        <span class="fld-head">规则源导入地址 (URL) <small style="white-space:normal">支持 .list / .txt / .yaml / .mrs</small></span>
+        <input type="text" id="csEditUrl" class="mono" placeholder="https://raw.githubusercontent.com/.../gfw.list" spellcheck="false">
+      </label>
+      <div class="grid-2-form" style="margin-bottom:12px">
+        <label class="fld" style="margin:0">
+          <span class="fld-head">下载通道</span>
+          <select id="csEditVia">
+            <option value="DIRECT">直连下载（推荐，防代理循环）</option>
+            <option value="PROXY">走代理分组下载</option>
+          </select>
+        </label>
+        <label class="fld" style="margin:0">
+          <span class="fld-head">启用状态</span>
+          <select id="csEditEnabled">
+            <option value="1">启用</option>
+            <option value="0">暂不启用</option>
+          </select>
+        </label>
+      </div>
+      <div id="csFetchCheckResult" class="mini-muted mb12"></div>
+      <div class="actions between">
+        <button type="button" class="btn" id="btnCsTestFetch">测试拉取</button>
+        <div class="row" style="gap:8px">
+          <button type="button" class="btn ghost" id="btnCsCancelEdit">取消</button>
+          <button type="button" class="btn primary" id="btnCsConfirmEdit">确定添加</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
 
   <!-- 1. 订阅源列表弹窗 -->
   <div id="src-subListModal" style="display:none">

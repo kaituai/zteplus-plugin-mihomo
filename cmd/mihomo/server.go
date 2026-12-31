@@ -120,6 +120,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/rule-provider/entries", a.handleRuleProviderEntries)
 	mux.HandleFunc("POST /api/rule-provider/edit", a.handleRuleProviderEdit)
 	mux.HandleFunc("POST /api/rule-provider/update", a.handleRuleProviderUpdate)
+	mux.HandleFunc("GET /api/community-sources", a.handleCommunitySourcesGet)
+	mux.HandleFunc("GET /api/community-sources/presets", a.handleCommunitySourcesPresets)
+	mux.HandleFunc("POST /api/community-sources/save", a.handleCommunitySourcesSave)
+	mux.HandleFunc("POST /api/community-sources/batch-update", a.handleCommunitySourcesBatchUpdate)
+	mux.HandleFunc("POST /api/community-sources/test-fetch", a.handleCommunitySourcesTestFetch)
 	mux.HandleFunc("GET /api/backup/overview", a.handleBackupOverview)
 	mux.HandleFunc("POST /api/settings/reset", a.handleSettingsReset)
 
@@ -1081,6 +1086,7 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 		"proxy_overrides":        a.settings.ProxyOverrides,
 		"direct_games":           a.settings.DirectGames,
 		"community_builtin_off":  a.settings.CommunityBuiltinOff,
+		"community_sources":      a.settings.CommunitySources,
 		"builtin_fake_ip_filter": rules.BuiltinFakeIPFilterDomains(),
 		"lan_proxy_enabled":      a.settings.LANProxyEnabled,
 		"lan_proxy_port":         a.settings.LANProxyPort,

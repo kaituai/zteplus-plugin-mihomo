@@ -348,10 +348,14 @@ func TestWhitelistModeBuiltinCommunityAndDevicePolicies(t *testing.T) {
 	if idxOf("SRC-IP-CIDR,192.168.5.5/32,PROXY") >= 0 || idxOf("SRC-IP-CIDR,192.168.5.6/32,PROXY") >= 0 {
 		t.Fatalf("whitelist mode must not blanket-proxy global/oversea devices: %v", out.MihomoRules)
 	}
-	iGoogle := idxOf("DOMAIN-SUFFIX,google.com,PROXY")
+	iBuiltin := idxOf("RULE-SET,cs-builtin,PROXY")
 	iMatch := idxOf("MATCH,DIRECT")
-	if iGoogle < 0 || iMatch < 0 || iGoogle >= iMatch {
-		t.Fatalf("expected builtin community proxy rule before MATCH,DIRECT: google=%d match=%d", iGoogle, iMatch)
+	if iBuiltin < 0 || iMatch < 0 || iBuiltin >= iMatch {
+		t.Fatalf("expected builtin community ruleset before MATCH,DIRECT: ruleset=%d match=%d", iBuiltin, iMatch)
+	}
+	bp, ok := out.RuleProviders["cs-builtin"].(map[string]any)
+	if !ok || bp["type"] != "inline" {
+		t.Fatalf("expected inline cs-builtin provider: %#v", out.RuleProviders["cs-builtin"])
 	}
 	if last := out.FakeIPFilter[len(out.FakeIPFilter)-1]; last != "MATCH,real-ip" {
 		t.Fatalf("whitelist mode tail must be MATCH,real-ip, got %q", last)
@@ -364,10 +368,8 @@ func TestWhitelistModeBuiltinCommunityAndDevicePolicies(t *testing.T) {
 	}
 	s.CommunityBuiltinOff = true
 	outOff := Compile(s)
-	for _, r := range outOff.MihomoRules {
-		if r == "DOMAIN-SUFFIX,google.com,PROXY" {
-			t.Fatalf("community builtin off must not emit builtin proxy list: %v", outOff.MihomoRules)
-		}
+	if _, ok := outOff.RuleProviders["cs-builtin"]; ok {
+		t.Fatalf("community builtin off must not emit builtin provider")
 	}
 	if r := DiagnoseDetailed(s, "www.google.com"); r.Target != "DIRECT" {
 		t.Fatalf("with builtin off, google.com should fall through to DIRECT: %+v", r)
@@ -427,4 +429,76 @@ func TestDirectGamesPriority(t *testing.T) {
 	if r := DiagnoseDetailed(s, "store.steampowered.com"); r.Target != "DIRECT" || !r.Matched {
 		t.Fatalf("store.steampowered.com should be DIRECT when DirectGames is on: %+v", r)
 	}
+}
+
+func TestCommunitySourcesCompile(t *testing.T) {
+	s := config.Default()
+	s.RulePolicyMode = "whitelist"
+	s.WhitelistMode = true
+	s.DefaultTarget = "DIRECT"
+	s.RuleProxyTarget = "PROXY"
+	s.CommunityBuiltinOff = false
+	s.CommunitySources = []config.CommunitySourceSpec{
+		{ID: "cs-gfw", Name: "GFW", URL: "https://example.com/gfw.list", Format: "text", Behavior: "domain", Enabled: true, DownloadVia: "DIRECT"},
+		{ID: "cs-custom-mrs", Name: "Custom MRS", URL: "https://example.com/custom.mrs", Format: "mrs", Behavior: "domain", Enabled: true, DownloadVia: "PROXY"},
+		{ID: "cs-disabled", Name: "Disabled", URL: "https://example.com/off.list", Enabled: false},
+	}
+	s.Normalize()
+	out := Compile(s)
+
+	builtinProv, ok := out.RuleProviders["cs-builtin"].(map[string]any)
+	if !ok || builtinProv["type"] != "inline" || builtinProv["behavior"] != "domain" {
+		t.Fatalf("expected inline cs-builtin rule provider, got %#v", out.RuleProviders["cs-builtin"])
+	}
+	gfwProv, ok := out.RuleProviders["cs-gfw"].(map[string]any)
+	if !ok || gfwProv["format"] != "text" || gfwProv["type"] != "http" {
+		t.Fatalf("expected http text cs-gfw provider, got %#v", out.RuleProviders["cs-gfw"])
+	}
+	if _, ok := out.RuleProviders["cs-disabled"]; ok {
+		t.Fatalf("disabled community source must not be in RuleProviders")
+	}
+
+	idxOf := func(needle string) int {
+		for i, r := range out.MihomoRules {
+			if r == needle {
+				return i
+			}
+		}
+		return -1
+	}
+	iBuiltin := idxOf("RULE-SET,cs-builtin,PROXY")
+	iGFW := idxOf("RULE-SET,cs-gfw,PROXY")
+	iMRS := idxOf("RULE-SET,cs-custom-mrs,PROXY")
+	iMatch := idxOf("MATCH,DIRECT")
+	if !(iBuiltin > 0 && iBuiltin < iGFW && iGFW < iMRS && iMRS < iMatch) {
+		t.Fatalf("unexpected community source rule order: builtin=%d gfw=%d mrs=%d match=%d", iBuiltin, iGFW, iMRS, iMatch)
+	}
+	foundFF := false
+	for _, ff := range out.FakeIPFilter {
+		if ff == "RULE-SET,cs-gfw,fake-ip" {
+			foundFF = true
+		}
+	}
+	if !foundFF {
+		t.Fatalf("expected RULE-SET,cs-gfw,fake-ip in FakeIPFilter: %v", out.FakeIPFilter)
+	}
+
+	// Disable builtin offline list and ensure cs-builtin is absent while custom source remains.
+	s.CommunityBuiltinOff = true
+	out2 := Compile(s)
+	if _, ok := out2.RuleProviders["cs-builtin"]; ok {
+		t.Fatalf("cs-builtin must be absent when CommunityBuiltinOff=true")
+	}
+	if idxOfIn(out2.MihomoRules, "RULE-SET,cs-gfw,PROXY") < 0 {
+		t.Fatalf("cs-gfw must remain when only builtin offline list disabled")
+	}
+}
+
+func idxOfIn(list []string, needle string) int {
+	for i, v := range list {
+		if v == needle {
+			return i
+		}
+	}
+	return -1
 }

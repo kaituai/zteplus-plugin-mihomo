@@ -704,11 +704,43 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
-	// 3a) Built-in offline community proxy list for whitelist mode ("社区代理列表，其他直连").
-	if whitelist && s.CoreMode == config.CoreModeRule && !s.CommunityBuiltinOff && ruleProxyTarget != "DIRECT" {
-		for _, dom := range BuiltinCommunityProxyDomains() {
-			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+","+ruleProxyTarget)
-			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",fake-ip")
+	// 3a) Community proxy lists for whitelist mode: built-in offline list (inline) + custom remote sources.
+	if whitelist && s.CoreMode == config.CoreModeRule && ruleProxyTarget != "DIRECT" {
+		if !s.CommunityBuiltinOff {
+			out.RuleProviders["cs-builtin"] = map[string]any{
+				"type": "inline", "behavior": "domain", "payload": BuiltinCommunityPayload(),
+			}
+			out.MihomoRules = append(out.MihomoRules, "RULE-SET,cs-builtin,"+ruleProxyTarget)
+			fakeFilterRaw = append(fakeFilterRaw, "RULE-SET,cs-builtin,fake-ip")
+			out.RuleCount++
+		}
+		for _, cs := range s.CommunitySources {
+			if !cs.Enabled {
+				continue
+			}
+			u := cs.URL
+			if cs.DownloadVia == "DIRECT" {
+				u = directMirrorURL(u)
+			}
+			fmtName := config.InferRuleListFormat(cs.URL, cs.Format)
+			beh := "domain"
+			if cs.Behavior == "classical" {
+				beh = "classical"
+			}
+			ext := ".txt"
+			if fmtName == "mrs" {
+				ext = ".mrs"
+			} else if fmtName == "yaml" {
+				ext = ".yaml"
+			}
+			out.RuleProviders[cs.ID] = map[string]any{
+				"type": "http", "behavior": beh, "format": fmtName, "url": u,
+				"path": "./rule-providers/" + cs.ID + ext, "interval": 86400, "proxy": cs.DownloadVia,
+			}
+			out.MihomoRules = append(out.MihomoRules, "RULE-SET,"+cs.ID+","+ruleProxyTarget)
+			if beh == "domain" {
+				fakeFilterRaw = append(fakeFilterRaw, "RULE-SET,"+cs.ID+",fake-ip")
+			}
 			out.RuleCount++
 		}
 	}

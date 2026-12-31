@@ -47,6 +47,16 @@ func BuiltinCommunityProxyDomains() []string {
 	}
 }
 
+// BuiltinCommunityPayload returns mihomo domain-provider payload entries (+.domain = domain + subdomains).
+func BuiltinCommunityPayload() []string {
+	doms := BuiltinCommunityProxyDomains()
+	out := make([]string, 0, len(doms))
+	for _, d := range doms {
+		out = append(out, "+."+d)
+	}
+	return out
+}
+
 // BuiltinGamesDomains returns game platform domain suffixes kept DIRECT when DirectGames is on.
 func BuiltinGamesDomains() []string {
 	for _, sc := range config.DefaultSceneRules() {

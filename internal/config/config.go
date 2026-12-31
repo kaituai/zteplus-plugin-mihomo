@@ -261,6 +261,20 @@ type Settings struct {
 	// CommunityBuiltinOff disables the built-in offline community proxy domain list used by
 	// whitelist mode ("社区代理列表，其他直连").
 	CommunityBuiltinOff bool `json:"community_builtin_off,omitempty"`
+	// CommunitySources (社区代理列表源): user-managed remote rule sets used in whitelist mode
+	// alongside the built-in offline community list.
+	CommunitySources []CommunitySourceSpec `json:"community_sources,omitempty"`
+}
+
+// CommunitySourceSpec describes one remote rule-list source in the community proxy list.
+type CommunitySourceSpec struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Format      string `json:"format,omitempty"`      // "mrs" | "text" | "yaml"
+	Behavior    string `json:"behavior,omitempty"`    // "domain" | "classical"
+	Enabled     bool   `json:"enabled"`
+	DownloadVia string `json:"download_via,omitempty"` // "DIRECT" | "PROXY"
 }
 
 // Clone returns a copy whose mutable slices are independent of the source.
@@ -287,6 +301,7 @@ func (s Settings) Clone() Settings {
 	s.Favorites = append([]string(nil), s.Favorites...)
 	s.DirectOverrides = append([]string(nil), s.DirectOverrides...)
 	s.ProxyOverrides = append([]string(nil), s.ProxyOverrides...)
+	s.CommunitySources = append([]CommunitySourceSpec(nil), s.CommunitySources...)
 	return s
 }
 
@@ -421,6 +436,8 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.DirectGames)
 	case "community_builtin_off":
 		_ = json.Unmarshal(v, &s.CommunityBuiltinOff)
+	case "community_sources":
+		_ = json.Unmarshal(v, &s.CommunitySources)
 	case "lan_proxy_enabled":
 		_ = json.Unmarshal(v, &s.LANProxyEnabled)
 	case "lan_proxy_port":
@@ -954,6 +971,66 @@ func (s *Settings) Normalize() {
 			}
 		}
 		s.ProxyOverrides = cleanPO
+	}
+
+	// Normalize community proxy sources (unique cs- IDs, valid http(s) URLs, supported formats, max 32).
+	if len(s.CommunitySources) > 32 {
+		s.CommunitySources = s.CommunitySources[:32]
+	}
+	usedCSID := map[string]bool{}
+	usedCSURL := map[string]bool{}
+	cleanCS := make([]CommunitySourceSpec, 0, len(s.CommunitySources))
+	for i, cs := range s.CommunitySources {
+		cs.URL = strings.TrimSpace(cs.URL)
+		if !strings.HasPrefix(cs.URL, "http://") && !strings.HasPrefix(cs.URL, "https://") {
+			continue
+		}
+		if usedCSURL[cs.URL] {
+			continue
+		}
+		usedCSURL[cs.URL] = true
+		id := "cs-" + sanitizeID(strings.TrimPrefix(strings.TrimSpace(cs.ID), "cs-"))
+		if id == "cs-" || usedCSID[id] {
+			id = "cs-" + itoa(i+1)
+			for usedCSID[id] {
+				id += "x"
+			}
+		}
+		cs.ID = id
+		usedCSID[cs.ID] = true
+		cs.Name = strings.TrimSpace(cs.Name)
+		if cs.Name == "" {
+			cs.Name = ShortHost(cs.URL)
+		}
+		cs.Format = InferRuleListFormat(cs.URL, cs.Format)
+		if cs.Behavior != "classical" {
+			cs.Behavior = "domain"
+		}
+		if cs.DownloadVia != "PROXY" {
+			cs.DownloadVia = "DIRECT"
+		}
+		cleanCS = append(cleanCS, cs)
+	}
+	s.CommunitySources = cleanCS
+}
+
+// InferRuleListFormat resolves rule-list format from explicit value or URL suffix.
+func InferRuleListFormat(rawURL, explicit string) string {
+	switch strings.ToLower(strings.TrimSpace(explicit)) {
+	case "mrs", "text", "yaml":
+		return strings.ToLower(strings.TrimSpace(explicit))
+	}
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	if q := strings.IndexByte(u, '?'); q >= 0 {
+		u = u[:q]
+	}
+	switch {
+	case strings.HasSuffix(u, ".mrs"):
+		return "mrs"
+	case strings.HasSuffix(u, ".yaml"), strings.HasSuffix(u, ".yml"):
+		return "yaml"
+	default:
+		return "text"
 	}
 }
 

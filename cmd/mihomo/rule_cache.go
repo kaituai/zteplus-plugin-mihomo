@@ -40,14 +40,20 @@ func (a *App) restoreRuleProvidersFromCache() {
 	entries, _ := os.ReadDir(a.cacheRuleDir())
 	n := 0
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".mrs") {
+		if e.IsDir() {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(a.cacheRuleDir(), e.Name()))
+		name := e.Name()
+		isMRS := strings.HasSuffix(name, ".mrs")
+		isCSList := strings.HasPrefix(name, "cs-") && (strings.HasSuffix(name, ".txt") || strings.HasSuffix(name, ".yaml"))
+		if !isMRS && !isCSList {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(a.cacheRuleDir(), name))
 		if err != nil || len(b) < 16 {
 			continue
 		}
-		dst := filepath.Join(dstDir, e.Name())
+		dst := filepath.Join(dstDir, name)
 		if _, err := os.Stat(dst); err == nil {
 			continue
 		}
@@ -72,12 +78,15 @@ func (a *App) syncRuleProvidersToCache() {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".mrs") {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".mrs") && !strings.HasPrefix(e.Name(), "cs-")) {
+			continue
+		}
+		if strings.HasPrefix(e.Name(), "cs-") && !strings.HasSuffix(e.Name(), ".txt") && !strings.HasSuffix(e.Name(), ".yaml") && !strings.HasSuffix(e.Name(), ".mrs") {
 			continue
 		}
 		src := filepath.Join(srcDir, e.Name())
 		fi, err := os.Stat(src)
-		if err != nil || fi.Size() < 16 || fi.Size() > 8<<20 {
+		if err != nil || fi.Size() < 2 || fi.Size() > 16<<20 {
 			continue
 		}
 		dst := filepath.Join(dstDir, e.Name())

@@ -1031,6 +1031,11 @@
     ruleProxyTarget: 'PROXY', directOverrides: [], proxyOverrides: [],
     directGames: false, communityBuiltinOff: false
   };
+  // In-memory draft for the open main policy modal.
+  var rpDraft = { directList: [], proxyList: [] };
+  var csSourcesCache = [];
+  var csStateCache = {};
+  var csBuiltinCount = 0;
 
   function proxyGroupNames() {
     var gs = (state.groupNames || []).filter(function (g) {
@@ -1099,6 +1104,12 @@
         if (type !== 'DOMAIN' && type !== 'DOMAIN-SUFFIX') { skipped++; return; }
         dom = parts[1];
       } else {
+        if (/^\+?\./.test(dom = parts[0])) {
+          // e.g. +.example.com domain-pattern shorthand
+          dom = dom.replace(/^\+?\./, '');
+          if (isValidOverrideDomain(dom)) { added.push(dom); } else { skipped++; }
+          return;
+        }
         dom = parts[0];
       }
       dom = String(dom || '').toLowerCase().replace(/^(?:\+|\*)\./, '').replace(/^\./, '').replace(/\.$/, '');
@@ -1128,21 +1139,39 @@
     return html;
   }
 
+  function renderTagsPreview(containerId, list, maxShow) {
+    var box = $(containerId);
+    if (!box) return;
+    var items = list || [];
+    if (!items.length) {
+      box.innerHTML = '<span class="rp-empty-tip">暂未配置域名，点击右上角「管理列表」添加</span>';
+      return;
+    }
+    var cap = maxShow || 6;
+    var html = '';
+    items.slice(0, cap).forEach(function (item) {
+      var exact = item.indexOf('=') === 0;
+      var dom = exact ? item.slice(1) : item;
+      html += '<span class="rp-tag' + (exact ? ' exact' : '') + '" title="' + esc(item) + '">' + (exact ? '=' : '') + esc(dom) + '</span>';
+    });
+    if (items.length > cap) html += '<span class="rp-tag">+' + (items.length - cap) + ' 更多</span>';
+    box.innerHTML = html;
+  }
+
   function renderRulePolicyModule(cs, ov) {
     var coreMode = (ov && ov.core_mode) || 'rule';
     var target = (cs && cs.default_target) || state.defaultTarget || 'DIRECT';
     var mode = (cs && cs.rule_policy_mode) || '';
     var wl = !!(cs && cs.whitelist_mode) && coreMode === 'rule';
     if (wl) mode = 'whitelist';
-    if (!mode) {
-      if (target !== 'DIRECT' && target !== 'REJECT') mode = 'outside';
-      else mode = 'custom';
-    }
+    if (!mode) mode = (target !== 'DIRECT' && target !== 'REJECT') ? 'outside' : 'custom';
     var overs = (cs && cs.direct_overrides) || [];
     var povers = (cs && cs.proxy_overrides) || [];
     var dg = !!(cs && cs.direct_games);
     var builtinOff = !!(cs && cs.community_builtin_off);
     var rpt = (cs && cs.rule_proxy_target) || 'PROXY';
+    var csSources = (cs && cs.community_sources) || [];
+    var csEnabled = csSources.filter(function (s) { return s.enabled; }).length;
     lastRulePolicyState = {
       mode: mode, whitelist: wl, target: target, coreMode: coreMode,
       ruleProxyTarget: rpt, directOverrides: overs.slice(), proxyOverrides: povers.slice(),
@@ -1153,13 +1182,13 @@
     var desc = $('rulePolicyModeDesc');
     if (coreMode === 'global') {
       if (badge) badge.textContent = '全局代理模式（内核总开关）';
-      if (desc) desc.textContent = '当前处于全局代理模式（顶部已切换为全局），直连例外仍会保留直连；切换回规则分流后可使用分流模式与额外代理。';
+      if (desc) desc.textContent = '当前处于全局代理模式（顶部已切换为全局），直连例外仍会保留直连；切换回规则分流后可使用分流模式。';
     } else if (coreMode === 'direct') {
       if (badge) badge.textContent = '直连模式（分流已关闭）';
       if (desc) desc.textContent = '当前处于直连模式（代理总开关已关闭），保存分流设置时会自动切回规则分流。';
     } else if (mode === 'whitelist') {
       if (badge) badge.textContent = '社区代理列表，其他直连';
-      if (desc) desc.textContent = '仅命中代理规则库、内置社区列表或「额外代理」的域名走代理（出口 ' + rpt + '）；未命中一律真实 IP 直连，保留住宅 IP 与 FFE 满速。';
+      if (desc) desc.textContent = '命中代理规则库与社区代理源的目标走代理（出口 ' + rpt + '），其余未命中一律真实 IP 直连，保留住宅 IP 与 FFE 满速。';
     } else if (mode === 'outside') {
       if (badge) badge.textContent = '国内域名直连，其他代理';
       if (desc) desc.textContent = '命中直连例外、国内域名库与内置国内直连保护的目标直连，其余未命中目标默认走兜底「' + target + '」。';
@@ -1169,8 +1198,15 @@
     }
     var bBadge = $('rulePolicyBuiltinBadge');
     if (bBadge) {
-      if (mode === 'whitelist' && !builtinOff) { bBadge.style.display = ''; bBadge.textContent = '内置社区代理列表已启用'; }
-      else { bBadge.style.display = 'none'; }
+      if (mode === 'whitelist') {
+        bBadge.style.display = '';
+        var parts = [];
+        if (!builtinOff) parts.push('内置社区列表');
+        if (csEnabled > 0) parts.push('在线规则源 ' + csEnabled + ' 个');
+        bBadge.textContent = parts.length ? '代理来源：' + parts.join(' + ') : '未启用社区代理源';
+      } else {
+        bBadge.style.display = 'none';
+      }
     }
     var gBadge = $('rulePolicyGamesBadge');
     if (gBadge) {
@@ -1187,56 +1223,107 @@
     }
   }
 
+  function currentRpMode() {
+    var m = 'custom';
+    policyModeRadios().forEach(function (r) { if (r.checked) m = r.value; });
+    return m;
+  }
+
+  function selectPolicyModeCard(mode) {
+    policyModeRadios().forEach(function (r) { r.checked = (r.value === mode); });
+    updatePolicyModalFields();
+  }
+
   function updatePolicyModalFields() {
-    var radios = policyModeRadios();
-    var mode = 'custom';
-    radios.forEach(function (r) { if (r.checked) mode = r.value; });
-    radios.forEach(function (r) {
-      var card = r.closest ? r.closest('.rp-mode-card') : null;
-      if (card) {
-        card.style.borderColor = r.checked ? 'var(--primary)' : 'var(--border)';
-        card.style.background = r.checked ? 'var(--primary-soft)' : '';
-      }
+    var mode = currentRpMode();
+    var cards = Array.prototype.slice.call(document.querySelectorAll('[data-rp-choice]'));
+    var hd = MH.getHostDoc ? MH.getHostDoc() : null;
+    if (hd && hd !== document) {
+      Array.prototype.forEach.call(hd.querySelectorAll('[data-rp-choice]'), function (c) {
+        if (Array.prototype.indexOf.call(cards, c) < 0) cards.push(c);
+      });
+    }
+    Array.prototype.forEach.call(cards, function (card) {
+      var on = card.getAttribute('data-rp-choice') === mode;
+      card.classList.toggle('rp-active', on);
+      card.setAttribute('aria-checked', on ? 'true' : 'false');
     });
-    var cbRow = $('rpCommunityBuiltinRow');
-    if (cbRow) cbRow.style.display = (mode === 'whitelist') ? '' : 'none';
+
+    var csRow = $('rpCommunityOptRow');
+    if (csRow) csRow.style.display = (mode === 'whitelist') ? '' : 'none';
+
     var sel = $('rpPolicyDefaultSel');
     var lbl = $('rpPolicyTargetLabel');
     if (sel && lbl) {
       var groups = proxyGroupNames();
-      var optsHtml = '';
       var cur = '';
       if (mode === 'whitelist') {
-        lbl.textContent = '命中代理规则时的出口分组（未命中一律直连）';
-        optsHtml = buildTargetOptions(false, false);
+        lbl.textContent = '命中代理分组';
+        sel.innerHTML = buildTargetOptions(false, false);
         cur = lastRulePolicyState.ruleProxyTarget || 'PROXY';
         if (groups.indexOf(cur) < 0) cur = groups[0];
       } else if (mode === 'outside') {
-        lbl.textContent = '兜底代理分组（国内域名直连，其余走此分组）';
-        optsHtml = buildTargetOptions(false, false);
+        lbl.textContent = '兜底代理分组';
+        sel.innerHTML = buildTargetOptions(false, false);
         cur = lastRulePolicyState.target;
         if (!cur || cur === 'DIRECT' || cur === 'REJECT' || groups.indexOf(cur) < 0) cur = lastRulePolicyState.ruleProxyTarget || 'PROXY';
         if (groups.indexOf(cur) < 0) cur = groups[0];
       } else {
-        lbl.textContent = '兜底策略（未命中规则时的最终去向）';
-        optsHtml = buildTargetOptions(true, true);
+        lbl.textContent = '未命中兜底';
+        sel.innerHTML = buildTargetOptions(true, true);
         cur = lastRulePolicyState.target || 'DIRECT';
         if (cur !== 'DIRECT' && cur !== 'REJECT' && groups.indexOf(cur) < 0) cur = 'DIRECT';
       }
-      sel.innerHTML = optsHtml;
       sel.value = cur;
       if (MH.syncDialogSelects) MH.syncDialogSelects();
     }
   }
 
+  function updateMainDraftPreviews() {
+    if ($('rpProxyCountBadge')) $('rpProxyCountBadge').textContent = String(rpDraft.proxyList.length);
+    if ($('rpDirectCountBadge')) $('rpDirectCountBadge').textContent = String(rpDraft.directList.length);
+    renderTagsPreview('rpProxyTagsPreview', rpDraft.proxyList, 6);
+    renderTagsPreview('rpDirectTagsPreview', rpDraft.directList, 6);
+  }
+
+  function renderCommunitySummaryInMainModal() {
+    var cb = $('rpCommunityBuiltin');
+    var builtinOn = cb ? cb.checked : !lastRulePolicyState.communityBuiltinOff;
+    var enabledSources = csSourcesCache.filter(function (s) { return s.enabled; });
+    if ($('rpCsEnabledBadge')) {
+      $('rpCsEnabledBadge').textContent = enabledSources.length + ' 个在线源';
+    }
+    if ($('rpCsSummaryText')) {
+      var parts = [];
+      if (builtinOn) parts.push('内置离线列表 ' + csBuiltinCount + ' 条');
+      if (enabledSources.length) parts.push(enabledSources.length + ' 个在线源：' + enabledSources.slice(0, 3).map(function (s) { return s.name; }).join('、') + (enabledSources.length > 3 ? ' 等' : ''));
+      if (!parts.length) parts.push('未启用任何社区代理列表源（仅自定义规则与规则库生效）');
+      $('rpCsSummaryText').textContent = parts.join(' + ');
+    }
+  }
+
   function collectRulePolicyForm(validate) {
-    var chosen = 'custom';
-    policyModeRadios().forEach(function (r) { if (r.checked) chosen = r.value; });
-    var directParsed = parseOverrideText($('txtRulePolicyExcept') ? $('txtRulePolicyExcept').value : '');
-    var proxyParsed = parseOverrideText($('txtRulePolicyProxy') ? $('txtRulePolicyProxy').value : '');
+    var chosen = currentRpMode();
     if (validate) {
-      if (directParsed.invalid.length) return { error: '指定直连域名格式无效：' + directParsed.invalid[0] };
-      if (proxyParsed.invalid.length) return { error: '额外代理域名格式无效：' + proxyParsed.invalid[0] };
+      // Validate current draft directly since lists are edited via structured modal.
+      var directSet = {};
+      var directParsed = [];
+      rpDraft.directList.forEach(function (it) {
+        var dom = it.replace(/^=/, '');
+        if (!isValidOverrideDomain(dom)) return;
+        var k = (it.charAt(0) === '=' ? '=' : '') + dom;
+        if (!directSet[k]) { directSet[k] = true; directParsed.push(k); }
+      });
+      var proxySet = {};
+      var proxyParsed = [];
+      rpDraft.proxyList.forEach(function (it) {
+        var dom = it.replace(/^=/, '');
+        if (!isValidOverrideDomain(dom)) return;
+        var k = (it.charAt(0) === '=' ? '=' : '') + dom;
+        if (!proxySet[k] && !directSet[k]) { proxySet[k] = true; proxyParsed.push(k); }
+      });
+      rpDraft.directList = directParsed;
+      rpDraft.proxyList = proxyParsed;
     }
     var selVal = ($('rpPolicyDefaultSel') && $('rpPolicyDefaultSel').value) || '';
     var groups = proxyGroupNames();
@@ -1252,11 +1339,8 @@
       ruleProxyTarget = defaultTarget;
     } else {
       if (!defaultTarget) defaultTarget = 'DIRECT';
-      if (defaultTarget !== 'DIRECT' && defaultTarget !== 'REJECT' && groups.indexOf(defaultTarget) >= 0) {
-        ruleProxyTarget = defaultTarget;
-      } else {
-        ruleProxyTarget = groups.indexOf('PROXY') >= 0 ? 'PROXY' : groups[0];
-      }
+      if (defaultTarget !== 'DIRECT' && defaultTarget !== 'REJECT' && groups.indexOf(defaultTarget) >= 0) ruleProxyTarget = defaultTarget;
+      else ruleProxyTarget = groups.indexOf('PROXY') >= 0 ? 'PROXY' : groups[0];
     }
     var cb = $('rpCommunityBuiltin');
     var dg = $('rpDirectGames');
@@ -1265,32 +1349,308 @@
       whitelist_mode: chosen === 'whitelist',
       default_target: defaultTarget,
       rule_proxy_target: ruleProxyTarget,
-      direct_overrides: directParsed.list,
-      proxy_overrides: proxyParsed.list,
+      direct_overrides: rpDraft.directList.slice(),
+      proxy_overrides: rpDraft.proxyList.slice(),
       direct_games: !!(dg && dg.checked),
       community_builtin_off: !(cb && cb.checked)
     };
-    return {
-      draft: draft, mode: chosen, defaultTarget: defaultTarget,
-      ruleProxyTarget: ruleProxyTarget, directOverrides: directParsed.list, proxyOverrides: proxyParsed.list
+    return { draft: draft, mode: chosen, defaultTarget: defaultTarget, ruleProxyTarget: ruleProxyTarget };
+  }
+
+  // ---------------------------------------------------------------- 域名列表管理子弹窗
+  var dlState = { kind: 'proxy', items: [], search: '', filter: 'all', editIdx: -1 };
+
+  function renderDomainListModal() {
+    var body = $('dlTableBody');
+    if (!body) return;
+    if ($('dlDescText')) {
+      $('dlDescText').textContent = dlState.kind === 'direct'
+        ? '指定直连域名：优先级最高，强制直连并返回真实 IP，压过设备策略与所有代理规则。'
+        : '额外代理域名：在白名单/规则分流下强制走代理，压过国内直连规则与直连规则库。';
+    }
+    if ($('dlFilterSummary')) {
+      $('dlFilterSummary').textContent = '共 ' + dlState.items.length + ' 条规则';
+    }
+    var q = (dlState.search || '').toLowerCase();
+    var rows = [];
+    dlState.items.forEach(function (item, idx) {
+      var exact = item.indexOf('=') === 0;
+      var dom = exact ? item.slice(1) : item;
+      if (dlState.filter === 'exact' && !exact) return;
+      if (dlState.filter === 'suffix' && exact) return;
+      if (q && dom.toLowerCase().indexOf(q) < 0) return;
+      rows.push('<tr>' +
+        '<td class="mini-muted">' + (rows.length + 1) + '</td>' +
+        '<td class="mono" style="word-break:break-all">' + esc(dom) + '</td>' +
+        '<td><span class="dl-kind' + (exact ? ' exact' : '') + '">' + (exact ? '精确' : '后缀') + '</span></td>' +
+        '<td style="text-align:right;white-space:nowrap">' +
+          '<button type="button" class="btn ghost mini-btn dl-edit-btn" data-dl-idx="' + idx + '">编辑</button> ' +
+          '<button type="button" class="btn ghost mini-btn dl-del-btn" data-dl-idx="' + idx + '">删除</button>' +
+        '</td>' +
+      '</tr>');
+    });
+    body.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="4" class="empty">' + (dlState.items.length ? '没有匹配的筛选结果' : '列表为空，点击「+ 批量添加」或「导入文件」') + '</td></tr>';
+
+    Array.prototype.forEach.call(body.querySelectorAll('.dl-edit-btn'), function (b) {
+      b.onclick = function () {
+        var idx = Number(b.getAttribute('data-dl-idx'));
+        var item = dlState.items[idx];
+        if (item === undefined) return;
+        dlState.editIdx = idx;
+        var panel = $('dlInlineEdit');
+        if (panel) panel.style.display = '';
+        if ($('dlEditDomain')) $('dlEditDomain').value = item.replace(/^=/, '');
+        if ($('dlEditKind')) $('dlEditKind').value = item.charAt(0) === '=' ? 'exact' : 'suffix';
+        if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none';
+      };
+    });
+    Array.prototype.forEach.call(body.querySelectorAll('.dl-del-btn'), function (b) {
+      b.onclick = function () {
+        var idx = Number(b.getAttribute('data-dl-idx'));
+        if (idx >= 0 && idx < dlState.items.length) {
+          dlState.items.splice(idx, 1);
+          renderDomainListModal();
+        }
+      };
+    });
+  }
+
+  function openDomainListModal(kind) {
+    dlState = {
+      kind: kind === 'direct' ? 'direct' : 'proxy',
+      items: (dlState.kind === 'direct' ? rpDraft.directList : rpDraft.proxyList).slice(),
+      search: '', filter: 'all', editIdx: -1
     };
+    if ($('dlSearchInput')) $('dlSearchInput').value = '';
+    if ($('dlFilterKind')) $('dlFilterKind').value = 'all';
+    if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none';
+    if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
+    if ($('dlBatchText')) $('dlBatchText').value = '';
+    renderDomainListModal();
+    MH.openHostModal('ruleDomainListModal', dlState.kind === 'direct' ? '指定直连域名列表' : '额外代理域名列表', true);
+  }
+
+  function mergeIntoDomainList(target, items) {
+    var seen = {};
+    target.forEach(function (x) { seen[x] = true; });
+    var added = 0;
+    items.forEach(function (x) {
+      if (!seen[x]) { seen[x] = true; target.push(x); added++; }
+    });
+    return added;
+  }
+
+  // ---------------------------------------------------------------- 社区代理规则源管理子弹窗
+  var csEditingIdx = -1;
+
+  function loadCommunitySourcesData() {
+    return MH.api('api/community-sources').then(function (res) {
+      csSourcesCache = res.sources || [];
+      csStateCache = res.state || {};
+      csBuiltinCount = res.builtin_count || csBuiltinCount || 0;
+      return res;
+    });
+  }
+
+  function renderCommunitySourcesModal() {
+    var box = $('csSourceList');
+    if (!box) return;
+    var rows = [];
+    // Built-in offline list summary card
+    var builtinCb = $('rpCommunityBuiltin');
+    var builtinOn = builtinCb ? builtinCb.checked : !lastRulePolicyState.communityBuiltinOff;
+    rows.push('<div class="cs-row" style="background:var(--field)">' +
+      '<div class="cs-main">' +
+        '<div class="cs-name">内置离线社区列表 <span class="badge muted">离线内置</span><span class="badge blue">' + (csBuiltinCount || '—') + ' 条</span></div>' +
+        '<div class="cs-url">随插件打包更新，无需网络下载，包含常用海外网站与基础服务域名</div>' +
+      '</div>' +
+      '<div class="cs-ops"><label class="row" style="gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" class="toggle" id="csModalBuiltinToggle" ' + (builtinOn ? 'checked' : '') + '><span>启用</span></label></div>' +
+    '</div>');
+
+    if (!csSourcesCache.length) {
+      rows.push('<div class="empty" style="padding:20px">尚未添加在线社区规则源，点击右上角「+ 推荐源」一键添加常用列表，或「+ 添加规则源」填入自定义 URL。</div>');
+    }
+    csSourcesCache.forEach(function (s, i) {
+      var st = csStateCache[s.id] || {};
+      var countTxt = st.count !== undefined ? st.count + ' 条' : '未加载';
+      rows.push('<div class="cs-row">' +
+        '<div class="cs-main">' +
+          '<div class="cs-name">' + esc(s.name) + ' ' +
+            '<span class="badge muted">' + esc((s.format || 'text').toUpperCase()) + '</span>' +
+            '<span class="badge blue">' + esc(countTxt) + '</span>' +
+            (s.enabled ? '' : '<span class="badge muted">已停用</span>') +
+          '</div>' +
+          '<div class="cs-url" title="' + esc(s.url) + '">' + esc(s.url) + '</div>' +
+        '</div>' +
+        '<div class="cs-ops">' +
+          '<button type="button" class="btn mini-btn cs-one-update" data-cs-i="' + i + '">更新</button>' +
+          '<button type="button" class="btn mini-btn cs-edit" data-cs-i="' + i + '">编辑</button>' +
+          '<button type="button" class="btn mini-btn cs-del" data-cs-i="' + i + '">删除</button>' +
+          '<input type="checkbox" class="toggle cs-toggle" data-cs-i="' + i + '" ' + (s.enabled ? 'checked' : '') + ' title="启用/停用">' +
+        '</div>' +
+      '</div>');
+    });
+    box.innerHTML = rows.join('');
+
+    var builtinToggle = $('csModalBuiltinToggle');
+    if (builtinToggle) {
+      builtinToggle.onchange = function () {
+        var mcb = $('rpCommunityBuiltin');
+        if (mcb) mcb.checked = builtinToggle.checked;
+        renderCommunitySummaryInMainModal();
+      };
+    }
+
+    function saveSources(next, okMsg, afterDone) {
+      box.querySelectorAll('button, input').forEach(function (b) { b.disabled = true; });
+      MH.api('api/community-sources/save', { sources: next }).then(function (res) {
+        csSourcesCache = res.sources || next;
+        MH.toast(okMsg || '社区规则源已保存', 'ok');
+        return loadCommunitySourcesData().then(function () {
+          renderCommunitySourcesModal();
+          renderCommunitySummaryInMainModal();
+          if (afterDone) afterDone();
+        });
+      }).catch(function (e) {
+        MH.toast('操作失败：' + e.message, 'err');
+        renderCommunitySourcesModal();
+      });
+    }
+
+    Array.prototype.forEach.call(box.querySelectorAll('.cs-toggle'), function (t) {
+      t.onchange = function () {
+        var i = Number(t.getAttribute('data-cs-i'));
+        var copy = csSourcesCache.map(function (x) { return Object.assign({}, x); });
+        if (copy[i]) {
+          copy[i].enabled = t.checked;
+          saveSources(copy, t.checked ? '已启用规则源「' + copy[i].name + '」' : '已停用规则源「' + copy[i].name + '」');
+        }
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll('.cs-one-update'), function (b) {
+      b.onclick = function () {
+        var i = Number(b.getAttribute('data-cs-i'));
+        var s = csSourcesCache[i];
+        if (!s) return;
+        b.disabled = true;
+        b.textContent = '更新中…';
+        var stBox = $('csBatchStatus');
+        if (stBox) stBox.textContent = '正在拉取「' + s.name + '」…';
+        MH.api('api/community-sources/batch-update', { ids: [s.id] }).then(function (r) {
+          MH.toast(r.message || '规则源更新完成', r.ok ? 'ok' : 'warn');
+          return loadCommunitySourcesData();
+        }).then(function () {
+          renderCommunitySourcesModal();
+        }).catch(function (e) {
+          MH.toast('更新失败：' + e.message, 'err');
+          renderCommunitySourcesModal();
+        });
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll('.cs-edit'), function (b) {
+      b.onclick = function () {
+        openCommunitySourceEditModal(Number(b.getAttribute('data-cs-i')));
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll('.cs-del'), function (b) {
+      b.onclick = function () {
+        var i = Number(b.getAttribute('data-cs-i'));
+        var s = csSourcesCache[i];
+        if (!s) return;
+        var next = csSourcesCache.filter(function (_, idx) { return idx !== i; }).map(function (x) { return Object.assign({}, x); });
+        saveSources(next, '已删除规则源「' + s.name + '」');
+      };
+    });
+  }
+
+  function openCommunitySourcesModal() {
+    var panel = $('csPresetsPanel');
+    if (panel) panel.style.display = 'none';
+    if ($('csBatchStatus')) $('csBatchStatus').textContent = '';
+    renderCommunitySourcesModal();
+    MH.openHostModal('communitySourcesModal', '社区代理列表源管理', true);
+    loadCommunitySourcesData().then(function () {
+      renderCommunitySourcesModal();
+      renderCommunitySummaryInMainModal();
+    }).catch(function () {});
+  }
+
+  function openCommunitySourceEditModal(idx) {
+    csEditingIdx = typeof idx === 'number' ? idx : -1;
+    var item = csEditingIdx >= 0 ? csSourcesCache[csEditingIdx] : null;
+    if ($('csEditName')) $('csEditName').value = item ? item.name : '';
+    if ($('csEditUrl')) $('csEditUrl').value = item ? item.url : '';
+    if ($('csEditVia')) $('csEditVia').value = item && item.download_via === 'PROXY' ? 'PROXY' : 'DIRECT';
+    if ($('csEditEnabled')) $('csEditEnabled').value = item ? (item.enabled ? '1' : '0') : '1';
+    if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '';
+    var confirmBtn = $('btnCsConfirmEdit');
+    if (confirmBtn) confirmBtn.textContent = item ? '保存修改' : '确定添加';
+    MH.openHostModal('communitySourceEditModal', item ? '编辑社区规则源' : '添加社区规则源', false);
+  }
+
+  function saveCommunitySourceEdit() {
+    var name = ($('csEditName') && $('csEditName').value || '').trim();
+    var url = ($('csEditUrl') && $('csEditUrl').value || '').trim();
+    var via = ($('csEditVia') && $('csEditVia').value) || 'DIRECT';
+    var en = ($('csEditEnabled') && $('csEditEnabled').value) === '1';
+    if (!url || (!/^https?:\/\//i.test(url))) {
+      MH.toast('请填写以 http:// 或 https:// 开头的有效导入地址', 'err');
+      return;
+    }
+    if (!name) {
+      try { name = url.split('/').pop().replace(/\.(list|txt|yaml|yml|mrs)$/i, '') || url; } catch (_) { name = '社区规则源'; }
+    }
+    var next = csSourcesCache.map(function (x) { return Object.assign({}, x); });
+    if (csEditingIdx >= 0 && next[csEditingIdx]) {
+      next[csEditingIdx] = Object.assign({}, next[csEditingIdx], { name: name, url: url, download_via: via, enabled: en });
+    } else {
+      var dup = next.some(function (x) { return x.url === url; });
+      if (dup) { MH.toast('该导入地址已在规则源列表中', 'warn'); return; }
+      next.push({ id: 'cs-u' + Math.random().toString(36).slice(2, 8), name: name, url: url, format: inferFormatFromUrl(url), behavior: 'domain', enabled: en, download_via: via });
+    }
+    var btn = $('btnCsConfirmEdit');
+    MH.setBtnLoading(btn, true, '保存中');
+    MH.api('api/community-sources/save', { sources: next }).then(function (res) {
+      csSourcesCache = res.sources || next;
+      MH.closeHostModal('communitySourceEditModal');
+      MH.toast('社区规则源已保存并开始拉取', 'ok');
+      return loadCommunitySourcesData();
+    }).then(function () {
+      renderCommunitySourcesModal();
+      renderCommunitySummaryInMainModal();
+    }).catch(function (e) {
+      MH.toast('保存失败：' + e.message, 'err');
+    }).finally(function () {
+      MH.setBtnLoading(btn, false);
+    });
+  }
+
+  function inferFormatFromUrl(url) {
+    var u = url.toLowerCase().split('?')[0];
+    if (/\.mrs$/.test(u)) return 'mrs';
+    if (/\.ya?ml$/.test(u)) return 'yaml';
+    return 'text';
   }
 
   function openRulePolicyModal() {
     Promise.all([
       MH.api('api/core-settings'),
       MH.ensureGroupNames ? MH.ensureGroupNames() : Promise.resolve(),
-      MH.api('api/overview').catch(function () { return null; })
+      MH.api('api/overview').catch(function () { return null; }),
+      MH.api('api/community-sources').catch(function () { return null; })
     ]).then(function (res) {
       var cs = res[0] || {};
       var ov = res[2] || {};
+      var csRes = res[3] || null;
+      if (csRes) {
+        csSourcesCache = csRes.sources || [];
+        csStateCache = csRes.state || {};
+        csBuiltinCount = csRes.builtin_count || csBuiltinCount || 0;
+      }
       var coreMode = (ov && ov.core_mode) || lastRulePolicyState.coreMode || 'rule';
       var mode = cs.rule_policy_mode || '';
       if (cs.whitelist_mode) mode = 'whitelist';
-      if (!mode) {
-        if (cs.default_target && cs.default_target !== 'DIRECT' && cs.default_target !== 'REJECT') mode = 'outside';
-        else mode = 'custom';
-      }
+      if (!mode) mode = (cs.default_target && cs.default_target !== 'DIRECT' && cs.default_target !== 'REJECT') ? 'outside' : 'custom';
       lastRulePolicyState = {
         mode: mode,
         whitelist: mode === 'whitelist',
@@ -1302,54 +1662,206 @@
         directGames: !!cs.direct_games,
         communityBuiltinOff: !!cs.community_builtin_off
       };
-      policyModeRadios().forEach(function (r) {
-        r.checked = (r.value === mode);
-        r.onchange = updatePolicyModalFields;
-      });
-      if ($('txtRulePolicyProxy')) $('txtRulePolicyProxy').value = lastRulePolicyState.proxyOverrides.join('\n');
-      if ($('txtRulePolicyExcept')) $('txtRulePolicyExcept').value = lastRulePolicyState.directOverrides.join('\n');
+      rpDraft.directList = lastRulePolicyState.directOverrides.slice();
+      rpDraft.proxyList = lastRulePolicyState.proxyOverrides.slice();
+
+      policyModeRadios().forEach(function (r) { r.checked = (r.value === mode); });
       if ($('rpCommunityBuiltin')) $('rpCommunityBuiltin').checked = !lastRulePolicyState.communityBuiltinOff;
       if ($('rpDirectGames')) $('rpDirectGames').checked = lastRulePolicyState.directGames;
-      if ($('rulePolicyFileResult')) $('rulePolicyFileResult').textContent = '';
       if ($('rulePolicyTestResult')) $('rulePolicyTestResult').innerHTML = '';
       if ($('rulePolicyTestInput')) $('rulePolicyTestInput').value = '';
-      if ($('rulePolicyFile')) $('rulePolicyFile').value = '';
       updatePolicyModalFields();
+      updateMainDraftPreviews();
+      renderCommunitySummaryInMainModal();
+      var cb = $('rpCommunityBuiltin');
+      if (cb) cb.onchange = renderCommunitySummaryInMainModal;
       MH.openHostModal('rulePolicyModal', '规则模式与优先直连例外设置', true);
     }).catch(function (e) { MH.toast('读取分流模式失败：' + e.message, 'err'); });
   }
 
-  function bindRulePolicyModule() {
-    if ($('btnOpenRulePolicyModal')) $('btnOpenRulePolicyModal').onclick = openRulePolicyModal;
-    if ($('btnCancelRulePolicy')) $('btnCancelRulePolicy').onclick = function () { MH.closeHostModal('rulePolicyModal'); };
-    policyModeRadios().forEach(function (r) { r.onchange = updatePolicyModalFields; });
+  function bindOnce(el, fn) {
+    if (!el || el.dataset.rpBound === '1') return;
+    el.dataset.rpBound = '1';
+    el.onclick = fn;
+  }
 
-    var fileInput = $('rulePolicyFile');
-    if (fileInput) {
-      fileInput.onchange = function () {
-        var f = fileInput.files && fileInput.files[0];
+  function bindRulePolicyModule() {
+    bindOnce($('btnOpenRulePolicyModal'), openRulePolicyModal);
+    bindOnce($('btnCancelRulePolicy'), function () { MH.closeHostModal('rulePolicyModal'); });
+
+    // Delegated click listener handles mode cards both inside iframe src template and host-mounted dialog.
+    function handleModeCardClick(doc) {
+      doc.addEventListener('click', function (ev) {
+        var target = ev.target;
+        while (target && target !== doc && target !== doc.body) {
+          if (target.getAttribute && target.getAttribute('data-rp-choice')) {
+            selectPolicyModeCard(target.getAttribute('data-rp-choice'));
+            return;
+          }
+          target = target.parentNode;
+        }
+      });
+    }
+    if (!window.__rpModeCardBoundDoc) { window.__rpModeCardBoundDoc = true; handleModeCardClick(document); }
+    var hdDoc = MH.getHostDoc ? MH.getHostDoc() : null;
+    if (hdDoc && hdDoc !== document) {
+      try {
+        if (!hdDoc.__rpModeCardBoundDoc) { hdDoc.__rpModeCardBoundDoc = true; handleModeCardClick(hdDoc); }
+      } catch (_) {}
+    }
+
+    bindOnce($('btnManageProxyList'), function () { openDomainListModal('proxy'); });
+    bindOnce($('btnManageDirectList'), function () { openDomainListModal('direct'); });
+
+    // Domain list sub-modal bindings (event delegation on dlTableBody handles dynamic rows).
+    var dlSearch = $('dlSearchInput');
+    if (dlSearch) dlSearch.oninput = function () { dlState.search = dlSearch.value || ''; renderDomainListModal(); };
+    var dlFilter = $('dlFilterKind');
+    if (dlFilter) dlFilter.onchange = function () { dlState.filter = dlFilter.value || 'all'; renderDomainListModal(); };
+    bindOnce($('btnDlAddBatch'), function () {
+      if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
+      if ($('dlBatchPanel')) $('dlBatchPanel').style.display = $('dlBatchPanel').style.display === 'none' ? '' : 'none';
+    });
+    bindOnce($('btnDlCancelBatch'), function () { if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none'; });
+    bindOnce($('btnDlConfirmBatch'), function () {
+      var raw = ($('dlBatchText') && $('dlBatchText').value) || '';
+      var parsed = parseOverrideText(raw);
+      if (parsed.invalid.length && !parsed.list.length) {
+        MH.toast('未解析到有效域名：' + parsed.invalid.slice(0, 3).join('、'), 'err');
+        return;
+      }
+      var added = mergeIntoDomainList(dlState.items, parsed.list);
+      if ($('dlBatchText')) $('dlBatchText').value = '';
+      if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none';
+      renderDomainListModal();
+      MH.toast('已添加 ' + added + ' 条新域名' + (parsed.invalid.length ? '（忽略 ' + parsed.invalid.length + ' 个无效项）' : ''), 'ok');
+    });
+    bindOnce($('btnDlCancelEdit'), function () { if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none'; });
+    bindOnce($('btnDlSaveEdit'), function () {
+      var dom = ($('dlEditDomain') && $('dlEditDomain').value || '').trim().toLowerCase();
+      dom = dom.replace(/^[=*+]+/, '').replace(/^\./, '').replace(/\.$/, '');
+      var exact = ($('dlEditKind') && $('dlEditKind').value) === 'exact';
+      if (!isValidOverrideDomain(dom)) { MH.toast('域名格式不正确：' + (dom || '(空)'), 'err'); return; }
+      var val = (exact ? '=' : '') + dom;
+      if (dlState.editIdx >= 0 && dlState.editIdx < dlState.items.length) {
+        dlState.items[dlState.editIdx] = val;
+      } else {
+        dlState.items.push(val);
+      }
+      // Deduplicate canonical items preserving order.
+      var seen = {};
+      dlState.items = dlState.items.filter(function (x) { if (seen[x]) return false; seen[x] = true; return true; });
+      if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
+      renderDomainListModal();
+    });
+    bindOnce($('btnDlImportFile'), function () { if ($('dlFileInput')) $('dlFileInput').click(); });
+    var dlFile = $('dlFileInput');
+    if (dlFile) {
+      dlFile.onchange = function () {
+        var f = dlFile.files && dlFile.files[0];
         if (!f) return;
-        if (f.size > 512 * 1024) { MH.toast('规则文件超过 512 KiB', 'err'); fileInput.value = ''; return; }
+        if (f.size > 512 * 1024) { MH.toast('规则文件超过 512 KiB', 'err'); dlFile.value = ''; return; }
         var reader = new FileReader();
         reader.onload = function () {
           var parsed = parseRuleFileText(String(reader.result || ''));
-          var targetKey = ($('rulePolicyFileTarget') && $('rulePolicyFileTarget').value) === 'except' ? 'except' : 'proxy';
-          var ta = $(targetKey === 'except' ? 'txtRulePolicyExcept' : 'txtRulePolicyProxy');
-          var before = parseOverrideText(ta ? ta.value : '').list;
-          var merged = before.slice();
-          var seen = {};
-          before.forEach(function (x) { seen[x] = true; });
-          var addedCount = 0;
-          parsed.added.forEach(function (x) { if (!seen[x]) { seen[x] = true; merged.push(x); addedCount++; } });
-          if (ta) ta.value = merged.join('\n');
-          if ($('rulePolicyFileResult')) {
-            $('rulePolicyFileResult').textContent = '已导入到「' + (targetKey === 'except' ? '指定直连域名' : '额外代理域名') + '」：新增 ' + addedCount + ' 条，跳过 ' + parsed.skipped + ' 条（尚未保存）';
-          }
-          fileInput.value = '';
+          var added = mergeIntoDomainList(dlState.items, parsed.added);
+          renderDomainListModal();
+          MH.toast('文件导入完成：新增 ' + added + ' 条，跳过 ' + parsed.skipped + ' 条（完成后记得保存）', 'ok');
+          dlFile.value = '';
         };
         reader.readAsText(f);
       };
     }
+    bindOnce($('btnDlDone'), function () {
+      // Ensure any unsaved inline edit / batch is not lost silently — close panels and commit current items.
+      if (dlState.kind === 'direct') {
+        rpDraft.directList = dlState.items.slice();
+        // Remove conflicting exact/same suffix from proxy draft (direct wins).
+        var dSet = {};
+        rpDraft.directList.forEach(function (x) { dSet[x] = true; });
+        rpDraft.proxyList = rpDraft.proxyList.filter(function (x) { return !dSet[x]; });
+      } else {
+        rpDraft.proxyList = dlState.items.slice();
+        var dSet2 = {};
+        rpDraft.directList.forEach(function (x) { dSet2[x] = true; });
+        rpDraft.proxyList = rpDraft.proxyList.filter(function (x) { return !dSet2[x]; });
+      }
+      updateMainDraftPreviews();
+      MH.closeHostModal('ruleDomainListModal');
+    });
+
+    // Community sources sub-modal bindings.
+    bindOnce($('btnOpenCommunitySources'), openCommunitySourcesModal);
+    bindOnce($('btnCsDone'), function () { MH.closeHostModal('communitySourcesModal'); });
+    bindOnce($('btnCsAddNew'), function () { openCommunitySourceEditModal(-1); });
+    bindOnce($('btnCsCancelEdit'), function () { MH.closeHostModal('communitySourceEditModal'); });
+    bindOnce($('btnCsConfirmEdit'), saveCommunitySourceEdit);
+    bindOnce($('btnCsTestFetch'), function () {
+      var btn = $('btnCsTestFetch');
+      var url = ($('csEditUrl') && $('csEditUrl').value || '').trim();
+      var via = ($('csEditVia') && $('csEditVia').value) || 'DIRECT';
+      if (!url) { MH.toast('请先填写导入地址', 'warn'); return; }
+      MH.setBtnLoading(btn, true, '拉取中');
+      if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '正在测试拉取 URL…';
+      MH.api('api/community-sources/test-fetch', { url: url, download_via: via }).then(function (r) {
+        if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '✓ ' + (r.message || '测试拉取成功');
+      }).catch(function (e) {
+        if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '✕ ' + e.message;
+      }).finally(function () { MH.setBtnLoading(btn, false); });
+    });
+    bindOnce($('btnCsBatchUpdate'), function () {
+      var btn = $('btnCsBatchUpdate');
+      if ($('csBatchStatus')) $('csBatchStatus').textContent = '正在批量并发更新已启用的社区规则源…';
+      MH.setBtnLoading(btn, true, '更新中');
+      MH.api('api/community-sources/batch-update', {}).then(function (r) {
+        if ($('csBatchStatus')) $('csBatchStatus').textContent = r.message || '批量更新完成';
+        MH.toast(r.message || '批量更新完成', r.ok ? 'ok' : 'warn');
+        return loadCommunitySourcesData();
+      }).then(function () {
+        renderCommunitySourcesModal();
+      }).catch(function (e) {
+        if ($('csBatchStatus')) $('csBatchStatus').textContent = '批量更新失败：' + e.message;
+        MH.toast('批量更新失败：' + e.message, 'err');
+      }).finally(function () {
+        MH.setBtnLoading(btn, false);
+      });
+    });
+    bindOnce($('btnCsPresets'), function () {
+      var panel = $('csPresetsPanel');
+      if (panel && panel.style.display !== 'none') { panel.style.display = 'none'; return; }
+      MH.api('api/community-sources/presets').then(function (res) {
+        var grid = $('csPresetGrid');
+        if (!grid) return;
+        grid.innerHTML = '';
+        (res.presets || []).forEach(function (p) {
+          var exists = csSourcesCache.some(function (x) { return x.url === p.url; });
+          var item = document.createElement('div');
+          item.className = 'cs-preset-item';
+          item.innerHTML = '<div style="min-width:0"><b style="font-size:12.5px;display:block">' + esc(p.name) + '</b><span class="mini-muted">' + esc(p.desc) + '</span></div>' +
+            '<button type="button" class="btn mini-btn ' + (exists ? 'ghost' : 'primary') + '">' + (exists ? '已添加' : '+ 添加') + '</button>';
+          var btn = item.querySelector('button');
+          if (exists) btn.disabled = true;
+          btn.onclick = function () {
+            btn.disabled = true;
+            btn.textContent = '添加中…';
+            var next = csSourcesCache.map(function (x) { return Object.assign({}, x); });
+            next.push({ id: 'cs-' + p.id.replace(/[^a-z0-9-]/gi, '-').toLowerCase() + '-' + Math.random().toString(36).slice(2, 5), name: p.name, url: p.url, format: p.format || 'text', behavior: 'domain', enabled: true, download_via: 'DIRECT' });
+            MH.api('api/community-sources/save', { sources: next }).then(function () {
+              btn.textContent = '已添加';
+              csSourcesCache = next;
+              renderCommunitySummaryInMainModal();
+              renderCommunitySourcesModal();
+            }).catch(function (e) {
+              btn.disabled = false; btn.textContent = '+ 添加';
+              MH.toast('添加失败：' + e.message, 'err');
+            });
+          };
+          grid.appendChild(item);
+        });
+        if (panel) panel.style.display = '';
+      }).catch(function (e) { MH.toast('读取推荐源失败：' + e.message, 'err'); });
+    });
+    bindOnce($('btnCsClosePresets'), function () { if ($('csPresetsPanel')) $('csPresetsPanel').style.display = 'none'; });
 
     var btnTest = $('btnRulePolicyTest');
     if (btnTest) {
@@ -1365,7 +1877,7 @@
           var badge = r.rejected
             ? '<b>拦截 (REJECT)</b>'
             : (r.proxied ? '<b>走代理 → ' + esc(r.target || '') + '</b>' : '<b style="color:var(--green)">直连 (DIRECT)</b>');
-          resBox.innerHTML = badge + ' · 命中：' + esc(r.rule || '') + (r.dns_info ? ' · DNS: ' + esc(r.dns_info) : '');
+          resBox.innerHTML = badge + ' · 命中：' + esc(r.rule || '');
         }).catch(function (e) {
           if (resBox) resBox.textContent = '测试失败：' + e.message;
         }).finally(function () { MH.setBtnLoading(btnTest, false); });
@@ -1376,7 +1888,6 @@
     if (btnSave) {
       btnSave.onclick = function () {
         var form = collectRulePolicyForm(true);
-        if (form.error) { MH.toast(form.error, 'err'); return; }
         MH.setBtnLoading(btnSave, true, '应用中');
         var chain = Promise.resolve();
         if (lastRulePolicyState.coreMode && lastRulePolicyState.coreMode !== 'rule') {
@@ -1395,8 +1906,9 @@
           MH.closeHostModal('rulePolicyModal');
           MH.toast('分流模式与自定义域名规则已保存并生效', 'ok');
           if (form.mode === 'whitelist' && form.draft.community_builtin_off && state.ruleProviders &&
+              !csSourcesCache.some(function (s) { return s.enabled; }) &&
               !state.ruleProviders.some(function (rp) { return rp.enabled && rp.target !== 'DIRECT' && rp.target !== 'REJECT'; })) {
-            MH.toast('提示：已关闭内置社区代理列表且未启用任何代理规则库，白名单模式下仅自定义代理规则会走代理', 'warn');
+            MH.toast('提示：未启用内置/在线社区代理源且未开启代理规则库，白名单模式下仅自定义规则走代理', 'warn');
           }
           if (MH.refreshOverview) MH.refreshOverview();
           if (MH.loadRules) MH.loadRules();
