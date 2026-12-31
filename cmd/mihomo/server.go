@@ -405,6 +405,7 @@ func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 			ProxyOverrides      []string `json:"proxy_overrides"`
 			DirectGames         *bool    `json:"direct_games"`
 			CommunityBuiltinOff *bool    `json:"community_builtin_off"`
+		CommunitySources    *[]config.CommunitySourceSpec `json:"community_sources"`
 		} `json:"draft"`
 	}
 	if err := decodeJSON(r, 64<<10, &req); err != nil || strings.TrimSpace(req.Input) == "" {
@@ -446,6 +447,9 @@ func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.CommunityBuiltinOff != nil {
 			s.CommunityBuiltinOff = *d.CommunityBuiltinOff
+		}
+		if d.CommunitySources != nil {
+			s.CommunitySources = *d.CommunitySources
 		}
 		s.Normalize()
 	}
@@ -1118,6 +1122,7 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		ProxyOverrides    *[]string           `json:"proxy_overrides"`
 		DirectGames       *bool               `json:"direct_games"`
 		CommunityBuiltinOff *bool             `json:"community_builtin_off"`
+		CommunitySources    *[]config.CommunitySourceSpec `json:"community_sources"`
 		LANProxyEnabled   *bool               `json:"lan_proxy_enabled"`
 		LANProxyPort      *int                `json:"lan_proxy_port"`
 		LANProxyUser      *string             `json:"lan_proxy_user"`
@@ -1126,7 +1131,7 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		SubUpdateMode     string              `json:"sub_update_mode"`
 		SubUpdateGroup    string              `json:"sub_update_group"`
 	}
-	if err := decodeJSON(r, 1<<20, &req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -1209,6 +1214,11 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		needReload = true
 		flushFakeIP = true
 	}
+	if req.CommunitySources != nil {
+		a.settings.CommunitySources = *req.CommunitySources
+		needReload = true
+		flushFakeIP = true
+	}
 	if req.LANProxyEnabled != nil && a.settings.LANProxyEnabled != *req.LANProxyEnabled {
 		a.settings.LANProxyEnabled = *req.LANProxyEnabled
 		needReload = true
@@ -1265,7 +1275,7 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if needReload {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := a.applyEngine(ctx); err != nil {
 			a.mu.Lock()
@@ -1287,11 +1297,26 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 			_ = a.client.FlushFakeIP(fCtx)
 			fCancel()
 		}
+		go func() {
+			time.Sleep(600 * time.Millisecond)
+			a.mu.RLock()
+			srcs := append([]config.CommunitySourceSpec(nil), a.settings.CommunitySources...)
+			a.mu.RUnlock()
+			for _, cs := range srcs {
+				if !cs.Enabled {
+					continue
+				}
+				uCtx, uCancel := context.WithTimeout(context.Background(), 35*time.Second)
+				_ = a.client.UpdateRuleProvider(uCtx, cs.ID)
+				uCancel()
+			}
+		}()
 	}
 	a.mu.RLock()
 	savedFF := append([]string(nil), a.settings.FakeIPFilter...)
+	savedCS := append([]config.CommunitySourceSpec(nil), a.settings.CommunitySources...)
 	a.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fake_ip_filter": savedFF})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fake_ip_filter": savedFF, "community_sources": savedCS})
 }
 
 func (a *App) handleConfigExport(w http.ResponseWriter, r *http.Request) {

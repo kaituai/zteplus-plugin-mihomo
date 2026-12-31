@@ -976,22 +976,20 @@
         <button type="button" class="btn mini-btn" id="btnDlImportFile">导入文件</button>
         <input type="file" id="dlFileInput" accept=".list,.txt,.yaml,.yml" style="display:none">
       </div>
-      <div class="mini-muted" id="dlFilterSummary" style="margin-bottom:6px"></div>
-      <div class="m-table-wrap" style="max-height:330px;overflow-y:auto">
-        <table class="m-table">
-          <thead><tr><th style="width:42px">#</th><th>域名</th><th style="width:86px">匹配方式</th><th style="width:126px;text-align:right">操作</th></tr></thead>
-          <tbody id="dlTableBody"></tbody>
-        </table>
+      <div class="row wrap" style="gap:8px;margin-bottom:10px;align-items:center">
+        <input type="text" id="dlQuickInput" placeholder="输入单个域名快速添加（如 example.com 或 =api.example.com）" autocomplete="off" style="flex:1;min-width:200px;height:34px;padding:5px 11px;font-size:12.5px">
+        <button type="button" class="btn mini-btn" id="btnDlQuickAdd">+ 快速添加</button>
       </div>
-      <div id="dlBatchPanel" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--field)">
-        <div class="mini-muted" style="margin-bottom:6px">支持换行、空格或逗号分隔；可写 example.com、=api.example.com、DOMAIN-SUFFIX,x.com、DOMAIN,y.com</div>
-        <textarea id="dlBatchText" rows="5" class="mono" style="width:100%;box-sizing:border-box;padding:8px 10px;font-size:12.5px" placeholder="example.com&#10;=api.example.com"></textarea>
+      <div id="dlBatchPanel" style="display:none;margin-bottom:12px;padding:12px;border:1px solid var(--primary);border-radius:12px;background:var(--primary-soft)">
+        <div class="mini-muted" style="margin-bottom:6px;color:var(--text)">批量粘贴域名：支持换行、空格或逗号分隔；前缀 = 精确匹配，也可直接粘贴 DOMAIN, / DOMAIN-SUFFIX, 规则行</div>
+        <textarea id="dlBatchText" rows="4" class="mono" style="width:100%;box-sizing:border-box;padding:8px 10px;font-size:12.5px;background:var(--panel)" placeholder="example.com&#10;=api.example.com"></textarea>
         <div class="row" style="justify-content:flex-end;gap:8px;margin-top:8px">
           <button type="button" class="btn mini-btn" id="btnDlCancelBatch">取消</button>
           <button type="button" class="btn primary mini-btn" id="btnDlConfirmBatch">添加到列表</button>
         </div>
       </div>
-      <div id="dlInlineEdit" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--field)">
+      <div id="dlInlineEdit" style="display:none;margin-bottom:12px;padding:12px;border:1px solid var(--primary);border-radius:12px;background:var(--field)">
+        <div class="mini-muted" style="margin-bottom:8px;color:var(--text)" id="dlInlineEditTitle">编辑域名</div>
         <div class="row wrap" style="gap:8px">
           <input type="text" id="dlEditDomain" placeholder="域名，如 example.com" style="flex:1;min-width:200px;height:34px;padding:5px 10px;font-size:13px">
           <select id="dlEditKind" data-mini="1" style="width:150px">
@@ -1002,8 +1000,16 @@
           <button type="button" class="btn mini-btn" id="btnDlCancelEdit">取消</button>
         </div>
       </div>
+      <div class="mini-muted" id="dlFilterSummary" style="margin-bottom:6px"></div>
+      <div class="m-table-wrap dl-wrap">
+        <table class="m-table m-table-fixed">
+          <colgroup><col style="width:46px"><col><col style="width:86px"><col style="width:132px"></colgroup>
+          <thead><tr><th>#</th><th>域名</th><th>匹配方式</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody id="dlTableBody"></tbody>
+        </table>
+      </div>
       <div class="actions between">
-        <span class="mini-muted">确认后回填主设置弹窗，需点击主弹窗「保存并应用」生效</span>
+        <span class="mini-muted" id="dlLiveHint">改动实时同步到主设置，点击主弹窗「保存并应用」后正式生效</span>
         <button type="button" class="btn primary" id="btnDlDone">完成</button>
       </div>
     </div>
@@ -1032,7 +1038,7 @@
         <div class="cs-preset-grid" id="csPresetGrid"></div>
       </div>
       <div class="actions between">
-        <span class="mini-muted">规则源改动实时生效到内核，并同步回主设置弹窗</span>
+        <span class="mini-muted">改动先存于草稿，返回后点主弹窗「保存并应用」统一生效</span>
         <button type="button" class="btn primary" id="btnCsDone">完成</button>
       </div>
     </div>

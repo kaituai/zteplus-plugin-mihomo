@@ -1032,7 +1032,7 @@
     directGames: false, communityBuiltinOff: false
   };
   // In-memory draft for the open main policy modal.
-  var rpDraft = { directList: [], proxyList: [] };
+  var rpDraft = { directList: [], proxyList: [], communitySources: [] };
   var csSourcesCache = [];
   var csStateCache = {};
   var csBuiltinCount = 0;
@@ -1289,13 +1289,14 @@
   function renderCommunitySummaryInMainModal() {
     var cb = $('rpCommunityBuiltin');
     var builtinOn = cb ? cb.checked : !lastRulePolicyState.communityBuiltinOff;
-    var enabledSources = csSourcesCache.filter(function (s) { return s.enabled; });
+    var list = rpDraft.communitySources || [];
+    var enabledSources = list.filter(function (s) { return s.enabled; });
     if ($('rpCsEnabledBadge')) {
       $('rpCsEnabledBadge').textContent = enabledSources.length + ' 个在线源';
     }
     if ($('rpCsSummaryText')) {
       var parts = [];
-      if (builtinOn) parts.push('内置离线列表 ' + csBuiltinCount + ' 条');
+      if (builtinOn) parts.push('内置离线列表 ' + (csBuiltinCount || 152) + ' 条');
       if (enabledSources.length) parts.push(enabledSources.length + ' 个在线源：' + enabledSources.slice(0, 3).map(function (s) { return s.name; }).join('、') + (enabledSources.length > 3 ? ' 等' : ''));
       if (!parts.length) parts.push('未启用任何社区代理列表源（仅自定义规则与规则库生效）');
       $('rpCsSummaryText').textContent = parts.join(' + ');
@@ -1352,13 +1353,44 @@
       direct_overrides: rpDraft.directList.slice(),
       proxy_overrides: rpDraft.proxyList.slice(),
       direct_games: !!(dg && dg.checked),
-      community_builtin_off: !(cb && cb.checked)
+      community_builtin_off: !(cb && cb.checked),
+      community_sources: (rpDraft.communitySources || []).map(function (x) {
+        return Object.assign({}, x, { enabled: !!x.enabled });
+      })
     };
     return { draft: draft, mode: chosen, defaultTarget: defaultTarget, ruleProxyTarget: ruleProxyTarget };
   }
 
   // ---------------------------------------------------------------- 域名列表管理子弹窗
   var dlState = { kind: 'proxy', items: [], search: '', filter: 'all', editIdx: -1 };
+
+  function syncDomainListToDraft() {
+    var cleaned = [];
+    var seen = {};
+    dlState.items.forEach(function (it) {
+      it = String(it || '').trim().toLowerCase();
+      var exact = it.charAt(0) === '=';
+      var dom = exact ? it.slice(1) : it;
+      if (!isValidOverrideDomain(dom)) return;
+      var key = (exact ? '=' : '') + dom;
+      if (seen[key]) return;
+      seen[key] = true;
+      cleaned.push(key);
+    });
+    dlState.items = cleaned;
+    if (dlState.kind === 'direct') {
+      rpDraft.directList = cleaned.slice();
+      var dSet = {};
+      cleaned.forEach(function (x) { dSet[x] = true; });
+      rpDraft.proxyList = rpDraft.proxyList.filter(function (x) { return !dSet[x]; });
+    } else {
+      rpDraft.proxyList = cleaned.slice();
+      var dSet2 = {};
+      rpDraft.directList.forEach(function (x) { dSet2[x] = true; });
+      rpDraft.proxyList = rpDraft.proxyList.filter(function (x) { return !dSet2[x]; });
+    }
+    updateMainDraftPreviews();
+  }
 
   function renderDomainListModal() {
     var body = $('dlTableBody');
@@ -1368,10 +1400,8 @@
         ? '指定直连域名：优先级最高，强制直连并返回真实 IP，压过设备策略与所有代理规则。'
         : '额外代理域名：在白名单/规则分流下强制走代理，压过国内直连规则与直连规则库。';
     }
-    if ($('dlFilterSummary')) {
-      $('dlFilterSummary').textContent = '共 ' + dlState.items.length + ' 条规则';
-    }
     var q = (dlState.search || '').toLowerCase();
+    var filteredCount = 0;
     var rows = [];
     dlState.items.forEach(function (item, idx) {
       var exact = item.indexOf('=') === 0;
@@ -1379,36 +1409,51 @@
       if (dlState.filter === 'exact' && !exact) return;
       if (dlState.filter === 'suffix' && exact) return;
       if (q && dom.toLowerCase().indexOf(q) < 0) return;
+      filteredCount++;
       rows.push('<tr>' +
-        '<td class="mini-muted">' + (rows.length + 1) + '</td>' +
-        '<td class="mono" style="word-break:break-all">' + esc(dom) + '</td>' +
+        '<td class="mini-muted">' + filteredCount + '</td>' +
+        '<td class="rp-td-domain" title="' + esc(dom) + '">' + esc(dom) + '</td>' +
         '<td><span class="dl-kind' + (exact ? ' exact' : '') + '">' + (exact ? '精确' : '后缀') + '</span></td>' +
-        '<td style="text-align:right;white-space:nowrap">' +
-          '<button type="button" class="btn ghost mini-btn dl-edit-btn" data-dl-idx="' + idx + '">编辑</button> ' +
+        '<td class="rp-td-ops">' +
+          '<button type="button" class="btn ghost mini-btn dl-edit-btn" data-dl-idx="' + idx + '">编辑</button>' +
           '<button type="button" class="btn ghost mini-btn dl-del-btn" data-dl-idx="' + idx + '">删除</button>' +
         '</td>' +
       '</tr>');
     });
-    body.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="4" class="empty">' + (dlState.items.length ? '没有匹配的筛选结果' : '列表为空，点击「+ 批量添加」或「导入文件」') + '</td></tr>';
+    if ($('dlFilterSummary')) {
+      $('dlFilterSummary').textContent = q || dlState.filter !== 'all'
+        ? '共 ' + dlState.items.length + ' 条规则 · 当前筛选出 ' + filteredCount + ' 条'
+        : '共 ' + dlState.items.length + ' 条规则';
+    }
+    body.innerHTML = rows.length ? rows.join('') :
+      '<tr><td colspan="4" class="rp-td-empty">' +
+      (dlState.items.length ? '没有符合当前筛选条件的域名，可清空搜索框或切换类型筛选' : '列表为空，可在上方输入框快速添加，或点击「+ 批量添加」「导入文件」') +
+      '</td></tr>';
 
     Array.prototype.forEach.call(body.querySelectorAll('.dl-edit-btn'), function (b) {
-      b.onclick = function () {
+      b.onclick = function (ev) {
+        if (ev) ev.stopPropagation();
         var idx = Number(b.getAttribute('data-dl-idx'));
         var item = dlState.items[idx];
         if (item === undefined) return;
         dlState.editIdx = idx;
         var panel = $('dlInlineEdit');
         if (panel) panel.style.display = '';
+        if ($('dlInlineEditTitle')) $('dlInlineEditTitle').textContent = '正在编辑：' + item.replace(/^=/, '');
         if ($('dlEditDomain')) $('dlEditDomain').value = item.replace(/^=/, '');
         if ($('dlEditKind')) $('dlEditKind').value = item.charAt(0) === '=' ? 'exact' : 'suffix';
         if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none';
+        if ($('dlEditDomain')) $('dlEditDomain').focus();
       };
     });
     Array.prototype.forEach.call(body.querySelectorAll('.dl-del-btn'), function (b) {
-      b.onclick = function () {
+      b.onclick = function (ev) {
+        if (ev) ev.stopPropagation();
         var idx = Number(b.getAttribute('data-dl-idx'));
         if (idx >= 0 && idx < dlState.items.length) {
+          var removed = dlState.items[idx];
           dlState.items.splice(idx, 1);
+          syncDomainListToDraft();
           renderDomainListModal();
         }
       };
@@ -1423,6 +1468,7 @@
     };
     if ($('dlSearchInput')) $('dlSearchInput').value = '';
     if ($('dlFilterKind')) $('dlFilterKind').value = 'all';
+    if ($('dlQuickInput')) $('dlQuickInput').value = '';
     if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none';
     if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
     if ($('dlBatchText')) $('dlBatchText').value = '';
@@ -1440,50 +1486,43 @@
     return added;
   }
 
-  // ---------------------------------------------------------------- 社区代理规则源管理子弹窗
+  // ---------------------------------------------------------------- 社区代理规则源管理子弹窗（草稿模式）
   var csEditingIdx = -1;
-
-  function loadCommunitySourcesData() {
-    return MH.api('api/community-sources').then(function (res) {
-      csSourcesCache = res.sources || [];
-      csStateCache = res.state || {};
-      csBuiltinCount = res.builtin_count || csBuiltinCount || 0;
-      return res;
-    });
-  }
+  var csDraftSavedSnapshot = null; // for knowing which saved sources can be batch-updated right now
 
   function renderCommunitySourcesModal() {
     var box = $('csSourceList');
     if (!box) return;
     var rows = [];
-    // Built-in offline list summary card
     var builtinCb = $('rpCommunityBuiltin');
     var builtinOn = builtinCb ? builtinCb.checked : !lastRulePolicyState.communityBuiltinOff;
+    var dirty = csDraftSavedSnapshot !== null &&
+      JSON.stringify(rpDraft.communitySources) !== JSON.stringify(csDraftSavedSnapshot);
+
     rows.push('<div class="cs-row" style="background:var(--field)">' +
       '<div class="cs-main">' +
-        '<div class="cs-name">内置离线社区列表 <span class="badge muted">离线内置</span><span class="badge blue">' + (csBuiltinCount || '—') + ' 条</span></div>' +
+        '<div class="cs-name">内置离线社区列表 <span class="badge muted">离线内置</span><span class="badge blue">' + (csBuiltinCount || 152) + ' 条</span></div>' +
         '<div class="cs-url">随插件打包更新，无需网络下载，包含常用海外网站与基础服务域名</div>' +
       '</div>' +
       '<div class="cs-ops"><label class="row" style="gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" class="toggle" id="csModalBuiltinToggle" ' + (builtinOn ? 'checked' : '') + '><span>启用</span></label></div>' +
     '</div>');
 
-    if (!csSourcesCache.length) {
-      rows.push('<div class="empty" style="padding:20px">尚未添加在线社区规则源，点击右上角「+ 推荐源」一键添加常用列表，或「+ 添加规则源」填入自定义 URL。</div>');
+    var list = rpDraft.communitySources || [];
+    if (!list.length) {
+      rows.push('<div class="empty">尚未添加在线社区规则源，点击右上角「+ 推荐源」一键添加常用列表，或「+ 添加规则源」填入自定义导入地址。</div>');
     }
-    csSourcesCache.forEach(function (s, i) {
+    list.forEach(function (s, i) {
       var st = csStateCache[s.id] || {};
-      var countTxt = st.count !== undefined ? st.count + ' 条' : '未加载';
+      var countTxt = s.enabled ? (st.count !== undefined ? st.count + ' 条已加载' : '保存后拉取') : '已停用';
       rows.push('<div class="cs-row">' +
         '<div class="cs-main">' +
           '<div class="cs-name">' + esc(s.name) + ' ' +
-            '<span class="badge muted">' + esc((s.format || 'text').toUpperCase()) + '</span>' +
-            '<span class="badge blue">' + esc(countTxt) + '</span>' +
-            (s.enabled ? '' : '<span class="badge muted">已停用</span>') +
+            '<span class="badge muted">' + esc((s.format || inferFormatFromUrl(s.url)).toUpperCase()) + '</span>' +
+            '<span class="badge ' + (s.enabled ? 'blue' : 'muted') + '">' + esc(countTxt) + '</span>' +
           '</div>' +
           '<div class="cs-url" title="' + esc(s.url) + '">' + esc(s.url) + '</div>' +
         '</div>' +
         '<div class="cs-ops">' +
-          '<button type="button" class="btn mini-btn cs-one-update" data-cs-i="' + i + '">更新</button>' +
           '<button type="button" class="btn mini-btn cs-edit" data-cs-i="' + i + '">编辑</button>' +
           '<button type="button" class="btn mini-btn cs-del" data-cs-i="' + i + '">删除</button>' +
           '<input type="checkbox" class="toggle cs-toggle" data-cs-i="' + i + '" ' + (s.enabled ? 'checked' : '') + ' title="启用/停用">' +
@@ -1492,84 +1531,54 @@
     });
     box.innerHTML = rows.join('');
 
+    var btnBatch = $('btnCsBatchUpdate');
+    if (btnBatch) btnBatch.title = dirty ? '列表有未保存改动，点主弹窗「保存并应用」后，此处可批量更新已生效源' : '立即更新所有已启用的在线规则源';
+
     var builtinToggle = $('csModalBuiltinToggle');
     if (builtinToggle) {
       builtinToggle.onchange = function () {
         var mcb = $('rpCommunityBuiltin');
         if (mcb) mcb.checked = builtinToggle.checked;
         renderCommunitySummaryInMainModal();
-      };
-    }
-
-    function saveSources(next, okMsg, afterDone) {
-      box.querySelectorAll('button, input').forEach(function (b) { b.disabled = true; });
-      MH.api('api/community-sources/save', { sources: next }).then(function (res) {
-        csSourcesCache = res.sources || next;
-        MH.toast(okMsg || '社区规则源已保存', 'ok');
-        return loadCommunitySourcesData().then(function () {
-          renderCommunitySourcesModal();
-          renderCommunitySummaryInMainModal();
-          if (afterDone) afterDone();
-        });
-      }).catch(function (e) {
-        MH.toast('操作失败：' + e.message, 'err');
         renderCommunitySourcesModal();
-      });
+      };
     }
 
     Array.prototype.forEach.call(box.querySelectorAll('.cs-toggle'), function (t) {
       t.onchange = function () {
         var i = Number(t.getAttribute('data-cs-i'));
-        var copy = csSourcesCache.map(function (x) { return Object.assign({}, x); });
-        if (copy[i]) {
-          copy[i].enabled = t.checked;
-          saveSources(copy, t.checked ? '已启用规则源「' + copy[i].name + '」' : '已停用规则源「' + copy[i].name + '」');
+        if (list[i]) {
+          list[i].enabled = t.checked;
+          renderCommunitySourcesModal();
+          renderCommunitySummaryInMainModal();
         }
       };
     });
-    Array.prototype.forEach.call(box.querySelectorAll('.cs-one-update'), function (b) {
-      b.onclick = function () {
-        var i = Number(b.getAttribute('data-cs-i'));
-        var s = csSourcesCache[i];
-        if (!s) return;
-        b.disabled = true;
-        b.textContent = '更新中…';
-        var stBox = $('csBatchStatus');
-        if (stBox) stBox.textContent = '正在拉取「' + s.name + '」…';
-        MH.api('api/community-sources/batch-update', { ids: [s.id] }).then(function (r) {
-          MH.toast(r.message || '规则源更新完成', r.ok ? 'ok' : 'warn');
-          return loadCommunitySourcesData();
-        }).then(function () {
-          renderCommunitySourcesModal();
-        }).catch(function (e) {
-          MH.toast('更新失败：' + e.message, 'err');
-          renderCommunitySourcesModal();
-        });
-      };
-    });
     Array.prototype.forEach.call(box.querySelectorAll('.cs-edit'), function (b) {
-      b.onclick = function () {
-        openCommunitySourceEditModal(Number(b.getAttribute('data-cs-i')));
-      };
+      b.onclick = function () { openCommunitySourceEditModal(Number(b.getAttribute('data-cs-i'))); };
     });
     Array.prototype.forEach.call(box.querySelectorAll('.cs-del'), function (b) {
       b.onclick = function () {
         var i = Number(b.getAttribute('data-cs-i'));
-        var s = csSourcesCache[i];
-        if (!s) return;
-        var next = csSourcesCache.filter(function (_, idx) { return idx !== i; }).map(function (x) { return Object.assign({}, x); });
-        saveSources(next, '已删除规则源「' + s.name + '」');
+        if (list[i]) {
+          list.splice(i, 1);
+          renderCommunitySourcesModal();
+          renderCommunitySummaryInMainModal();
+        }
       };
     });
   }
 
   function openCommunitySourcesModal() {
+    csDraftSavedSnapshot = JSON.parse(JSON.stringify(rpDraft.communitySources || []));
     var panel = $('csPresetsPanel');
     if (panel) panel.style.display = 'none';
     if ($('csBatchStatus')) $('csBatchStatus').textContent = '';
     renderCommunitySourcesModal();
     MH.openHostModal('communitySourcesModal', '社区代理列表源管理', true);
-    loadCommunitySourcesData().then(function () {
+    MH.api('api/community-sources').then(function (res) {
+      csStateCache = res.state || {};
+      csBuiltinCount = res.builtin_count || csBuiltinCount || 152;
       renderCommunitySourcesModal();
       renderCommunitySummaryInMainModal();
     }).catch(function () {});
@@ -1577,7 +1586,7 @@
 
   function openCommunitySourceEditModal(idx) {
     csEditingIdx = typeof idx === 'number' ? idx : -1;
-    var item = csEditingIdx >= 0 ? csSourcesCache[csEditingIdx] : null;
+    var item = csEditingIdx >= 0 ? (rpDraft.communitySources || [])[csEditingIdx] : null;
     if ($('csEditName')) $('csEditName').value = item ? item.name : '';
     if ($('csEditUrl')) $('csEditUrl').value = item ? item.url : '';
     if ($('csEditVia')) $('csEditVia').value = item && item.download_via === 'PROXY' ? 'PROXY' : 'DIRECT';
@@ -1600,7 +1609,7 @@
     if (!name) {
       try { name = url.split('/').pop().replace(/\.(list|txt|yaml|yml|mrs)$/i, '') || url; } catch (_) { name = '社区规则源'; }
     }
-    var next = csSourcesCache.map(function (x) { return Object.assign({}, x); });
+    var next = (rpDraft.communitySources || []).map(function (x) { return Object.assign({}, x); });
     if (csEditingIdx >= 0 && next[csEditingIdx]) {
       next[csEditingIdx] = Object.assign({}, next[csEditingIdx], { name: name, url: url, download_via: via, enabled: en });
     } else {
@@ -1608,21 +1617,11 @@
       if (dup) { MH.toast('该导入地址已在规则源列表中', 'warn'); return; }
       next.push({ id: 'cs-u' + Math.random().toString(36).slice(2, 8), name: name, url: url, format: inferFormatFromUrl(url), behavior: 'domain', enabled: en, download_via: via });
     }
-    var btn = $('btnCsConfirmEdit');
-    MH.setBtnLoading(btn, true, '保存中');
-    MH.api('api/community-sources/save', { sources: next }).then(function (res) {
-      csSourcesCache = res.sources || next;
-      MH.closeHostModal('communitySourceEditModal');
-      MH.toast('社区规则源已保存并开始拉取', 'ok');
-      return loadCommunitySourcesData();
-    }).then(function () {
-      renderCommunitySourcesModal();
-      renderCommunitySummaryInMainModal();
-    }).catch(function (e) {
-      MH.toast('保存失败：' + e.message, 'err');
-    }).finally(function () {
-      MH.setBtnLoading(btn, false);
-    });
+    rpDraft.communitySources = next;
+    MH.closeHostModal('communitySourceEditModal');
+    renderCommunitySourcesModal();
+    renderCommunitySummaryInMainModal();
+    MH.toast('已加入规则源草稿，点主弹窗「保存并应用」生效', 'ok');
   }
 
   function inferFormatFromUrl(url) {
@@ -1664,6 +1663,7 @@
       };
       rpDraft.directList = lastRulePolicyState.directOverrides.slice();
       rpDraft.proxyList = lastRulePolicyState.proxyOverrides.slice();
+      rpDraft.communitySources = (cs.community_sources || []).map(function (x) { return Object.assign({}, x); });
 
       policyModeRadios().forEach(function (r) { r.checked = (r.value === mode); });
       if ($('rpCommunityBuiltin')) $('rpCommunityBuiltin').checked = !lastRulePolicyState.communityBuiltinOff;
@@ -1713,14 +1713,79 @@
     bindOnce($('btnManageProxyList'), function () { openDomainListModal('proxy'); });
     bindOnce($('btnManageDirectList'), function () { openDomainListModal('direct'); });
 
-    // Domain list sub-modal bindings (event delegation on dlTableBody handles dynamic rows).
+    // Domain list sub-modal bindings.
     var dlSearch = $('dlSearchInput');
     if (dlSearch) dlSearch.oninput = function () { dlState.search = dlSearch.value || ''; renderDomainListModal(); };
     var dlFilter = $('dlFilterKind');
     if (dlFilter) dlFilter.onchange = function () { dlState.filter = dlFilter.value || 'all'; renderDomainListModal(); };
+
+    function commitSingleDomain(rawDom, kindSel) {
+      var item = String(rawDom || '').trim().toLowerCase();
+      if (!item) return false;
+      var exact = kindSel === 'exact';
+      if (item.charAt(0) === '=') { exact = true; item = item.slice(1); }
+      else if (item.indexOf('domain,') === 0) { exact = true; item = item.slice(7); }
+      else if (item.indexOf('domain-suffix,') === 0) { item = item.slice(14); }
+      item = item.replace(/^\+?\./, '').replace(/^\*\./, '').replace(/^\./, '').replace(/\.$/, '');
+      if (!isValidOverrideDomain(item)) { MH.toast('域名格式不正确：' + item, 'err'); return false; }
+      var val = (exact ? '=' : '') + item;
+      var existsIdx = dlState.items.indexOf(val);
+      if (dlState.editIdx >= 0 && dlState.editIdx < dlState.items.length) {
+        if (existsIdx >= 0 && existsIdx !== dlState.editIdx) {
+          dlState.items.splice(dlState.editIdx, 1);
+        } else {
+          dlState.items[dlState.editIdx] = val;
+        }
+      } else {
+        if (existsIdx >= 0) { MH.toast('该域名已存在于列表中', 'warn'); return false; }
+        dlState.items.unshift(val);
+      }
+      dlState.editIdx = -1;
+      syncDomainListToDraft();
+      renderDomainListModal();
+      return true;
+    }
+
+    bindOnce($('btnDlQuickAdd'), function () {
+      var inp = $('dlQuickInput');
+      var raw = (inp && inp.value) || '';
+      if (dlState.editIdx >= 0) {
+        // If inline edit panel open, use its fields instead
+        var ok = commitSingleDomain($('dlEditDomain') ? $('dlEditDomain').value : '', $('dlEditKind') ? $('dlEditKind').value : 'suffix');
+        if (ok) { if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none'; if (inp) inp.value = ''; }
+        return;
+      }
+      if (raw.indexOf('\n') >= 0 || raw.indexOf(' ') >= 0 || raw.indexOf('，') >= 0) {
+        var parsed = parseOverrideText(raw);
+        if (!parsed.list.length) { MH.toast('未解析到有效域名', 'err'); return; }
+        dlState.items = parsed.list.concat(dlState.items);
+        syncDomainListToDraft();
+        renderDomainListModal();
+        if (inp) inp.value = '';
+        MH.toast('已添加 ' + parsed.list.length + ' 条域名', 'ok');
+        return;
+      }
+      var exact = raw.trim().indexOf('=') === 0;
+      if (commitSingleDomain(raw, exact ? 'exact' : 'suffix')) {
+        if (inp) { inp.value = ''; inp.focus(); }
+      }
+    });
+    if ($('dlQuickInput')) {
+      $('dlQuickInput').onkeydown = function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); var b = $('btnDlQuickAdd'); if (b) b.click(); }
+      };
+    }
+
     bindOnce($('btnDlAddBatch'), function () {
       if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
-      if ($('dlBatchPanel')) $('dlBatchPanel').style.display = $('dlBatchPanel').style.display === 'none' ? '' : 'none';
+      var panel = $('dlBatchPanel');
+      if (panel) {
+        panel.style.display = panel.style.display === 'none' ? '' : 'none';
+        if (panel.style.display !== 'none' && $('dlBatchText')) {
+          $('dlBatchText').focus();
+          panel.scrollIntoView({ block: 'nearest' });
+        }
+      }
     });
     bindOnce($('btnDlCancelBatch'), function () { if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none'; });
     bindOnce($('btnDlConfirmBatch'), function () {
@@ -1733,27 +1798,22 @@
       var added = mergeIntoDomainList(dlState.items, parsed.list);
       if ($('dlBatchText')) $('dlBatchText').value = '';
       if ($('dlBatchPanel')) $('dlBatchPanel').style.display = 'none';
+      syncDomainListToDraft();
       renderDomainListModal();
       MH.toast('已添加 ' + added + ' 条新域名' + (parsed.invalid.length ? '（忽略 ' + parsed.invalid.length + ' 个无效项）' : ''), 'ok');
     });
-    bindOnce($('btnDlCancelEdit'), function () { if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none'; });
-    bindOnce($('btnDlSaveEdit'), function () {
-      var dom = ($('dlEditDomain') && $('dlEditDomain').value || '').trim().toLowerCase();
-      dom = dom.replace(/^[=*+]+/, '').replace(/^\./, '').replace(/\.$/, '');
-      var exact = ($('dlEditKind') && $('dlEditKind').value) === 'exact';
-      if (!isValidOverrideDomain(dom)) { MH.toast('域名格式不正确：' + (dom || '(空)'), 'err'); return; }
-      var val = (exact ? '=' : '') + dom;
-      if (dlState.editIdx >= 0 && dlState.editIdx < dlState.items.length) {
-        dlState.items[dlState.editIdx] = val;
-      } else {
-        dlState.items.push(val);
-      }
-      // Deduplicate canonical items preserving order.
-      var seen = {};
-      dlState.items = dlState.items.filter(function (x) { if (seen[x]) return false; seen[x] = true; return true; });
+    bindOnce($('btnDlCancelEdit'), function () {
+      dlState.editIdx = -1;
       if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
-      renderDomainListModal();
     });
+    bindOnce($('btnDlSaveEdit'), function () {
+      if (dlState.editIdx < 0) { if ($('dlInlineEdit')) $('dlInlineEdit').style.display = 'none'; return; }
+      var ok = commitSingleDomain($('dlEditDomain') ? $('dlEditDomain').value : '', $('dlEditKind') ? $('dlEditKind').value : 'suffix');
+      if (ok && $('dlInlineEdit')) $('dlInlineEdit').style.display = 'none';
+    });
+    if ($('dlEditDomain')) {
+      $('dlEditDomain').onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); var b = $('btnDlSaveEdit'); if (b) b.click(); } };
+    }
     bindOnce($('btnDlImportFile'), function () { if ($('dlFileInput')) $('dlFileInput').click(); });
     var dlFile = $('dlFileInput');
     if (dlFile) {
@@ -1765,28 +1825,16 @@
         reader.onload = function () {
           var parsed = parseRuleFileText(String(reader.result || ''));
           var added = mergeIntoDomainList(dlState.items, parsed.added);
+          syncDomainListToDraft();
           renderDomainListModal();
-          MH.toast('文件导入完成：新增 ' + added + ' 条，跳过 ' + parsed.skipped + ' 条（完成后记得保存）', 'ok');
+          MH.toast('文件导入完成：新增 ' + added + ' 条，跳过 ' + parsed.skipped + ' 条（记得点主弹窗保存）', 'ok');
           dlFile.value = '';
         };
         reader.readAsText(f);
       };
     }
     bindOnce($('btnDlDone'), function () {
-      // Ensure any unsaved inline edit / batch is not lost silently — close panels and commit current items.
-      if (dlState.kind === 'direct') {
-        rpDraft.directList = dlState.items.slice();
-        // Remove conflicting exact/same suffix from proxy draft (direct wins).
-        var dSet = {};
-        rpDraft.directList.forEach(function (x) { dSet[x] = true; });
-        rpDraft.proxyList = rpDraft.proxyList.filter(function (x) { return !dSet[x]; });
-      } else {
-        rpDraft.proxyList = dlState.items.slice();
-        var dSet2 = {};
-        rpDraft.directList.forEach(function (x) { dSet2[x] = true; });
-        rpDraft.proxyList = rpDraft.proxyList.filter(function (x) { return !dSet2[x]; });
-      }
-      updateMainDraftPreviews();
+      syncDomainListToDraft();
       MH.closeHostModal('ruleDomainListModal');
     });
 
@@ -1810,14 +1858,22 @@
       }).finally(function () { MH.setBtnLoading(btn, false); });
     });
     bindOnce($('btnCsBatchUpdate'), function () {
+      var dirty = csDraftSavedSnapshot !== null &&
+        JSON.stringify(rpDraft.communitySources) !== JSON.stringify(csDraftSavedSnapshot);
+      if (dirty) {
+        MH.toast('列表有未保存的改动，请先点主弹窗「保存并应用」后再执行批量更新', 'warn');
+        return;
+      }
       var btn = $('btnCsBatchUpdate');
       if ($('csBatchStatus')) $('csBatchStatus').textContent = '正在批量并发更新已启用的社区规则源…';
       MH.setBtnLoading(btn, true, '更新中');
       MH.api('api/community-sources/batch-update', {}).then(function (r) {
         if ($('csBatchStatus')) $('csBatchStatus').textContent = r.message || '批量更新完成';
         MH.toast(r.message || '批量更新完成', r.ok ? 'ok' : 'warn');
-        return loadCommunitySourcesData();
-      }).then(function () {
+        return MH.api('api/community-sources');
+      }).then(function (res) {
+        csStateCache = (res && res.state) || csStateCache;
+        csBuiltinCount = (res && res.builtin_count) || csBuiltinCount;
         renderCommunitySourcesModal();
       }).catch(function (e) {
         if ($('csBatchStatus')) $('csBatchStatus').textContent = '批量更新失败：' + e.message;
@@ -1833,8 +1889,10 @@
         var grid = $('csPresetGrid');
         if (!grid) return;
         grid.innerHTML = '';
+        var curUrls = {};
+        (rpDraft.communitySources || []).forEach(function (x) { curUrls[x.url] = true; });
         (res.presets || []).forEach(function (p) {
-          var exists = csSourcesCache.some(function (x) { return x.url === p.url; });
+          var exists = !!curUrls[p.url];
           var item = document.createElement('div');
           item.className = 'cs-preset-item';
           item.innerHTML = '<div style="min-width:0"><b style="font-size:12.5px;display:block">' + esc(p.name) + '</b><span class="mini-muted">' + esc(p.desc) + '</span></div>' +
@@ -1842,19 +1900,17 @@
           var btn = item.querySelector('button');
           if (exists) btn.disabled = true;
           btn.onclick = function () {
-            btn.disabled = true;
-            btn.textContent = '添加中…';
-            var next = csSourcesCache.map(function (x) { return Object.assign({}, x); });
-            next.push({ id: 'cs-' + p.id.replace(/[^a-z0-9-]/gi, '-').toLowerCase() + '-' + Math.random().toString(36).slice(2, 5), name: p.name, url: p.url, format: p.format || 'text', behavior: 'domain', enabled: true, download_via: 'DIRECT' });
-            MH.api('api/community-sources/save', { sources: next }).then(function () {
-              btn.textContent = '已添加';
-              csSourcesCache = next;
-              renderCommunitySummaryInMainModal();
-              renderCommunitySourcesModal();
-            }).catch(function (e) {
-              btn.disabled = false; btn.textContent = '+ 添加';
-              MH.toast('添加失败：' + e.message, 'err');
+            if (!rpDraft.communitySources) rpDraft.communitySources = [];
+            if (rpDraft.communitySources.some(function (x) { return x.url === p.url; })) { btn.disabled = true; btn.textContent = '已添加'; return; }
+            rpDraft.communitySources.push({
+              id: 'cs-' + p.id.replace(/[^a-z0-9-]/gi, '-').toLowerCase() + '-' + Math.random().toString(36).slice(2, 5),
+              name: p.name, url: p.url, format: p.format || 'text', behavior: 'domain', enabled: true, download_via: 'DIRECT'
             });
+            btn.disabled = true;
+            btn.textContent = '已添加';
+            btn.className = 'btn mini-btn ghost';
+            renderCommunitySourcesModal();
+            renderCommunitySummaryInMainModal();
           };
           grid.appendChild(item);
         });
@@ -1906,7 +1962,7 @@
           MH.closeHostModal('rulePolicyModal');
           MH.toast('分流模式与自定义域名规则已保存并生效', 'ok');
           if (form.mode === 'whitelist' && form.draft.community_builtin_off && state.ruleProviders &&
-              !csSourcesCache.some(function (s) { return s.enabled; }) &&
+              !(rpDraft.communitySources || []).some(function (s) { return s.enabled; }) &&
               !state.ruleProviders.some(function (rp) { return rp.enabled && rp.target !== 'DIRECT' && rp.target !== 'REJECT'; })) {
             MH.toast('提示：未启用内置/在线社区代理源且未开启代理规则库，白名单模式下仅自定义规则走代理', 'warn');
           }
