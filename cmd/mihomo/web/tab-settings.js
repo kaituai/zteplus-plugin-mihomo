@@ -115,9 +115,6 @@
       $('inpDelayTestUrl').value = cs.delay_test_url || 'https://www.gstatic.com/generate_204';
       $('inpCoreMirror').value = cs.core_mirror_url || '';
       renderFakeIpFilter(cs.fake_ip_filter || [], cs.builtin_fake_ip_filter || []);
-      if ($('swWhitelistMode')) $('swWhitelistMode').checked = !!cs.whitelist_mode;
-      if ($('txtDirectOverrides')) $('txtDirectOverrides').value = (cs.direct_overrides || []).join('\n');
-      if ($('directOverrideCountBadge')) $('directOverrideCountBadge').textContent = (cs.direct_overrides || []).length + ' 条';
 
       var nb2 = $('coreSaveBadge');
       if (nb2) { nb2.className = 'badge muted'; nb2.textContent = '自动保存'; }
@@ -162,9 +159,6 @@
         saveCoreSettings({ fake_ip_filter: lines }, 'Fake-IP 跳过清单已保存并清理缓存').then(function () {
           return MH.api('api/core-settings').then(function (cs) {
             renderFakeIpFilter(cs.fake_ip_filter || [], cs.builtin_fake_ip_filter || []);
-      if ($('swWhitelistMode')) $('swWhitelistMode').checked = !!cs.whitelist_mode;
-      if ($('txtDirectOverrides')) $('txtDirectOverrides').value = (cs.direct_overrides || []).join('\n');
-      if ($('directOverrideCountBadge')) $('directOverrideCountBadge').textContent = (cs.direct_overrides || []).length + ' 条';
           });
         }).finally(function () {
           MH.setBtnLoading(btn, false);
@@ -177,43 +171,6 @@
         if ($('txtFakeIpFilter')) $('txtFakeIpFilter').value = '';
         saveCoreSettings({ fake_ip_filter: [] }, '已清空自定义 Fake-IP 跳过清单').then(function () {
           renderFakeIpFilter([], null);
-        });
-      };
-    }
-
-    if ($('swWhitelistMode')) {
-      $('swWhitelistMode').onchange = function () {
-        var on = $('swWhitelistMode').checked;
-        saveCoreSettings({ whitelist_mode: on }, on ? '已开启白名单模式（仅命中代理规则的域名走代理）' : '已关闭白名单模式，恢复默认分流').then(function () {
-          return MH.api('api/core-settings').then(function (cs) {
-            if ($('swWhitelistMode')) $('swWhitelistMode').checked = !!cs.whitelist_mode;
-          });
-        });
-      };
-    }
-
-    if ($('btnSaveDirectOverrides')) {
-      $('btnSaveDirectOverrides').onclick = function () {
-        var raw = ($('txtDirectOverrides') && $('txtDirectOverrides').value) || '';
-        var lines = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s && s.indexOf('#') !== 0; });
-        var btn = $('btnSaveDirectOverrides');
-        MH.setBtnLoading(btn, true, '保存中');
-        saveCoreSettings({ direct_overrides: lines }, '优先直连名单已保存并清理缓存').then(function () {
-          return MH.api('api/core-settings').then(function (cs) {
-            if ($('txtDirectOverrides')) $('txtDirectOverrides').value = (cs.direct_overrides || []).join('\n');
-            if ($('directOverrideCountBadge')) $('directOverrideCountBadge').textContent = (cs.direct_overrides || []).length + ' 条';
-          });
-        }).finally(function () {
-          MH.setBtnLoading(btn, false);
-        });
-      };
-    }
-
-    if ($('btnClearDirectOverrides')) {
-      $('btnClearDirectOverrides').onclick = function () {
-        if ($('txtDirectOverrides')) $('txtDirectOverrides').value = '';
-        saveCoreSettings({ direct_overrides: [] }, '已清空优先直连名单').then(function () {
-          if ($('directOverrideCountBadge')) $('directOverrideCountBadge').textContent = '0 条';
         });
       };
     }

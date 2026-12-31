@@ -1002,8 +1002,11 @@
       MH.api('api/rules'),
       MH.api('api/scene-rules'),
       MH.api('api/device-policies'),
-      MH.refreshDeviceMap(false)
+      MH.refreshDeviceMap(false),
+      MH.api('api/core-settings').catch(function () { return {}; }),
+      MH.api('api/overview').catch(function () { return {}; })
     ]).then(function (res) {
+      renderRulePolicyModule(res[6] || {}, res[7] || {});
       state.ruleProviders = res[0].rule_providers || [];
       state.rpProviderState = res[0].provider_state || {};
       var meta = {};
@@ -1022,7 +1025,97 @@
     }).catch(function (e) { MH.toast(e.message, 'err'); });
   }
 
+  // ---------------------------------------------------------------- 分流模式与优先直连例外模块（参考岚路）
+  var lastRulePolicyState = { mode: 'custom', whitelist: false, target: 'DIRECT', overrides: [] };
+
+  function renderRulePolicyModule(cs, ov) {
+    var coreMode = (ov && ov.core_mode) || 'rule';
+    var target = (cs && cs.default_target) || state.defaultTarget || 'DIRECT';
+    var wl = !!(cs && cs.whitelist_mode) && coreMode === 'rule';
+    var overs = (cs && cs.direct_overrides) || [];
+    var m = 'custom';
+    if (coreMode === 'rule' && wl) m = 'whitelist';
+    else if (coreMode === 'rule' && target !== 'DIRECT' && target !== 'REJECT') m = 'outside';
+    lastRulePolicyState = { mode: m, whitelist: wl, target: target, coreMode: coreMode, overrides: overs.slice() };
+
+    var badge = $('rulePolicyModeBadge');
+    var desc = $('rulePolicyModeDesc');
+    if (coreMode === 'global') {
+      if (badge) badge.textContent = '全局代理模式（内核总开关）';
+      if (desc) desc.textContent = '当前处于全局代理模式（顶部已切换为全局），优先直连例外仍会保留直连；切换回规则分流后可使用白名单/黑名单模式。';
+    } else if (m === 'whitelist') {
+      if (badge) badge.textContent = '社区代理列表，其他直连（白名单）';
+      if (desc) desc.textContent = '仅代理命中规则库或自定义代理规则的域名，未命中域名一律真实 IP 直连（保留家庭住宅 IP 与 FFE 满速）。';
+    } else if (m === 'outside') {
+      if (badge) badge.textContent = '国内域名直连，其他代理';
+      if (desc) desc.textContent = '命中直连保护与优先直连例外的目标直连，其余未命中目标默认走「' + target + '」代理。';
+    } else {
+      if (badge) badge.textContent = coreMode === 'direct' ? '直连模式（分流已关闭）' : '默认规则分流，保留直连例外';
+      if (desc) desc.textContent = '按自定义规则、场景与规则库逐条匹配，未命中走兜底「' + target + '」；优先直连例外始终优先生效。';
+    }
+    if ($('rulePolicyExceptCount')) $('rulePolicyExceptCount').textContent = String(overs.length);
+    if ($('rulePolicyExceptPreview')) {
+      $('rulePolicyExceptPreview').textContent = overs.length ? overs.slice(0, 6).join('、') + (overs.length > 6 ? ' …' : '') : '未配置例外域名';
+    }
+  }
+
+  function openRulePolicyModal() {
+    MH.api('api/core-settings').then(function (cs) {
+      return Promise.all([Promise.resolve(cs), MH.ensureGroupNames ? MH.ensureGroupNames() : Promise.resolve()]).then(function () {
+        var sel = $('rpPolicyDefaultSel');
+        MH.fillTargets(sel, lastRulePolicyState.target || cs.default_target || 'DIRECT', true);
+        sel.value = cs.default_target || state.defaultTarget || 'DIRECT';
+        var m = lastRulePolicyState.mode || 'custom';
+        Array.prototype.forEach.call(d.querySelectorAll('input[name="rpPolicyMode"]'), function (r) {
+          r.checked = (r.value === m);
+        });
+        if ($('txtRulePolicyExcept')) $('txtRulePolicyExcept').value = (cs.direct_overrides || []).join('\n');
+        MH.openHostModal('rulePolicyModal', '规则模式与优先直连例外设置', false);
+      });
+    }).catch(function (e) { MH.toast('读取分流模式失败：' + e.message, 'err'); });
+  }
+
+  function bindRulePolicyModule() {
+    if ($('btnOpenRulePolicyModal')) $('btnOpenRulePolicyModal').onclick = openRulePolicyModal;
+    if ($('btnCancelRulePolicy')) $('btnCancelRulePolicy').onclick = function () { MH.closeHostModal('rulePolicyModal'); };
+    if ($('btnSaveRulePolicy')) {
+      $('btnSaveRulePolicy').onclick = function () {
+        var btn = $('btnSaveRulePolicy');
+        var chosen = 'custom';
+        Array.prototype.forEach.call(d.querySelectorAll('input[name="rpPolicyMode"]'), function (r) { if (r.checked) chosen = r.value; });
+        var raw = ($('txtRulePolicyExcept') && $('txtRulePolicyExcept').value) || '';
+        var overs = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s && s.indexOf('#') !== 0; });
+        var target = ($('rpPolicyDefaultSel') && $('rpPolicyDefaultSel').value) || 'DIRECT';
+        var wl = (chosen === 'whitelist');
+        // Outside (blacklist) mode uses PROXY default unless user picked a specific proxy group.
+        if (chosen === 'outside' && (target === 'DIRECT' || target === 'REJECT')) target = 'PROXY';
+        if (chosen === 'whitelist' || chosen === 'outside') target = (chosen === 'whitelist') ? 'DIRECT' : target;
+
+        MH.setBtnLoading(btn, true, '应用中');
+        var chain = Promise.resolve();
+        if (lastRulePolicyState.coreMode && lastRulePolicyState.coreMode !== 'rule') {
+          // Ensure kernel is in rule mode so rule-based policies apply.
+          chain = chain.then(function () { return MH.api('api/mode', { mode: 'rule' }); });
+        }
+        chain = chain.then(function () {
+          return MH.api('api/core-settings', { whitelist_mode: wl, default_target: target, direct_overrides: overs });
+        }).then(function () {
+          state.defaultTarget = target;
+          MH.closeHostModal('rulePolicyModal');
+          MH.toast('分流模式与优先直连设置已保存并生效', 'ok');
+          if (MH.refreshOverview) MH.refreshOverview();
+          if (MH.loadRules) MH.loadRules();
+        }).catch(function (e) {
+          MH.toast('保存失败：' + e.message, 'err');
+        }).finally(function () {
+          MH.setBtnLoading(btn, false);
+        });
+      };
+    }
+  }
+
   function initRulesTab() {
+    bindRulePolicyModule();
     $('btnFlushFakeIP').onclick = function () {
       var btn = $('btnFlushFakeIP');
       MH.setBtnLoading(btn, true, '清理中');
