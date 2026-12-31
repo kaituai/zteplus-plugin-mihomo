@@ -223,7 +223,20 @@ func (a *App) handleCommunitySourcesTestFetch(w http.ResponseWriter, r *http.Req
 		body, err = a.fetchViaLoopback(ctx, "https://gh-proxy.com/"+u, false, 8<<20)
 	}
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Errorf("拉取规则源失败：%v", err))
+		reason := err.Error()
+		if strings.Contains(reason, "timeout") || strings.Contains(reason, "deadline exceeded") || strings.Contains(reason, "canceled") {
+			reason = "连接超时，目标服务器响应过慢或当前网络无法直连该地址"
+		} else if strings.Contains(reason, "no such host") {
+			reason = "域名解析失败，请检查网址是否拼写正确"
+		} else if strings.Contains(reason, "connection refused") {
+			reason = "连接被拒绝，目标服务器未开放对应端口"
+		} else if strings.HasPrefix(reason, "HTTP 404") {
+			reason = "链接地址不存在（文件或路径找不到），请核对文件链接是否完整（如是否包含正确的仓库分支名）"
+		} else if strings.HasPrefix(reason, "HTTP ") {
+			code := strings.TrimPrefix(reason, "HTTP ")
+			reason = "远程服务器返回错误状态（" + code + "），链接可能已失效、被限制访问或需要权限"
+		}
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("拉取失败：%s", reason))
 		return
 	}
 	format := config.InferRuleListFormat(u, "")
@@ -233,12 +246,20 @@ func (a *App) handleCommunitySourcesTestFetch(w http.ResponseWriter, r *http.Req
 	}
 	lines := strings.Split(string(body), "\n")
 	count := 0
+	htmlLike := false
 	for _, l := range lines {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "payload:") {
 			continue
 		}
+		if strings.HasPrefix(l, "<") {
+			htmlLike = true
+		}
 		count++
+	}
+	if htmlLike || count == 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("链接返回的内容不像规则列表（可能返回了网页而非纯文本规则），请确认粘贴的是规则文件的原始链接"))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "format": format, "count": count, "bytes": len(body), "message": fmt.Sprintf("拉取成功，解析到 %d 条规则（%.1f KB）", count, float64(len(body))/1024)})
 }

@@ -1631,6 +1631,183 @@
     return 'text';
   }
 
+  // Translate low-level fetch/network/HTTP errors into clear Chinese guidance.
+  function friendlyRuleSourceError(e) {
+    var msg = (e && e.message) ? String(e.message).trim() : String(e || '').trim();
+    if (!msg || msg === 'undefined' || msg === '[object Object]') {
+      return '网络请求未完成，可能是网络波动或连接中断导致';
+    }
+    // Strip redundant leading wrapper text from backend if any.
+    if (msg.indexOf('拉取失败：') === 0) msg = msg.slice(5);
+    // If message already contains Chinese (e.g. backend-provided friendly reason), trust it directly.
+    if (/[一-龥]/.test(msg) && !/^\s*(?:Get|Post|dial tcp|fetch failed)\b/i.test(msg)) {
+      return msg.length > 140 ? msg.slice(0, 140) + '…' : msg;
+    }
+    if (/Failed to fetch|NetworkError|Load failed|network error|ECONNREFUSED/i.test(msg)) {
+      return '网络连接异常，无法连接到服务（请检查网络连接或稍后重试）';
+    }
+    if (/timeout|timed out|aborted|AbortError|deadline exceeded/i.test(msg)) {
+      return '请求超时，服务器响应较慢或网络繁忙，请稍后重试';
+    }
+    if (/^HTTP\s+401\b/i.test(msg) || /unauthorized/i.test(msg)) {
+      return '登录状态已过期，请刷新页面重新登录后再试';
+    }
+    if (/^HTTP\s+404\b/i.test(msg)) {
+      return '请求的接口地址不存在，请刷新插件页面后重试';
+    }
+    if (/^HTTP\s+5\d\d\b/i.test(msg)) {
+      return '插件后台服务暂时异常（' + msg + '），请稍后重试';
+    }
+    if (/HTTP\s+\d+/i.test(msg)) {
+      return '请求未完成（' + msg + '），请稍后重试';
+    }
+    return msg.length > 120 ? msg.slice(0, 120) + '…' : msg;
+  }
+
+  // fetchJsonWithTimeout adds AbortController timeout + friendly error mapping (uses plugin API base).
+  function fetchPresetsWithTimeout(timeoutMs) {
+    var url = (MH.base || '/api/v1/rpkg-ui/mihomo') + '/api/community-sources/presets';
+    if (typeof AbortController === 'undefined') return MH.api('api/community-sources/presets');
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || 8000);
+    return fetch(url, { credentials: 'same-origin', signal: ctrl.signal }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).finally(function () { clearTimeout(timer); });
+  }
+
+  // Local static fallback presets mirror backend defaults so presets stay usable even offline/local UI reads.
+  var LOCAL_FALLBACK_PRESETS = [
+    { id: 'gfw', name: 'GFW 翻墙名单', desc: '经典被墙域名列表，体量小、命中精准', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.list', format: 'text' },
+    { id: 'geolocation-!cn', name: '非中国大陆域名大全', desc: '覆盖海外常见网站与流媒体的完整清单', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/geolocation-!cn.list', format: 'text' },
+    { id: 'google', name: 'Google 全家桶', desc: 'Google 搜索、Gmail、Drive、Android 等', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google.list', format: 'text' },
+    { id: 'youtube', name: 'YouTube 视频', desc: 'YouTube 主站、CDN 与 API 域名', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.list', format: 'text' },
+    { id: 'ai', name: '海外 AI 工具合集', desc: 'ChatGPT、Claude、Gemini、Perplexity 等', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.list', format: 'text' },
+    { id: 'github', name: 'GitHub 开发服务', desc: 'GitHub 代码托管与开发资源域名', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/github.list', format: 'text' },
+    { id: 'telegram', name: 'Telegram 电报', desc: 'Telegram 消息、推送与媒体域名', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/telegram.list', format: 'text' },
+    { id: 'netflix', name: 'Netflix 流媒体', desc: 'Netflix 主站、CDN 与静态资源', url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netflix.list', format: 'text' }
+  ];
+  var cachedPresets = null;
+
+  function renderPresetGrid(presets, noticeHtml) {
+    var grid = $('csPresetGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    if (noticeHtml) {
+      var notice = document.createElement('div');
+      notice.className = 'hint amber mb12';
+      notice.style.cssText = 'grid-column:1 / -1;margin:0 0 10px;padding:10px 12px;border-radius:10px;font-size:12.5px;line-height:1.55';
+      notice.innerHTML = noticeHtml;
+      grid.appendChild(notice);
+    }
+    var curUrls = {};
+    (rpDraft.communitySources || []).forEach(function (x) { curUrls[x.url] = true; });
+    (presets || []).forEach(function (p) {
+      var exists = !!curUrls[p.url];
+      var item = document.createElement('div');
+      item.className = 'cs-preset-item';
+      item.innerHTML = '<div style="min-width:0"><b style="font-size:12.5px;display:block">' + esc(p.name) + '</b><span class="mini-muted">' + esc(p.desc) + '</span></div>' +
+        '<button type="button" class="btn mini-btn ' + (exists ? 'ghost' : 'primary') + '">' + (exists ? '已添加' : '+ 添加') + '</button>';
+      var btn = item.querySelector('button');
+      if (exists) btn.disabled = true;
+      btn.onclick = function () {
+        if (!rpDraft.communitySources) rpDraft.communitySources = [];
+        if (rpDraft.communitySources.some(function (x) { return x.url === p.url; })) {
+          btn.disabled = true; btn.textContent = '已添加'; btn.className = 'btn mini-btn ghost';
+          return;
+        }
+        rpDraft.communitySources.push({
+          id: 'cs-' + String(p.id || 'src').replace(/[^a-z0-9-]/gi, '-').toLowerCase() + '-' + Math.random().toString(36).slice(2, 5),
+          name: p.name, url: p.url, format: p.format || inferFormatFromUrl(p.url), behavior: 'domain', enabled: true, download_via: 'DIRECT'
+        });
+        btn.disabled = true;
+        btn.textContent = '已添加';
+        btn.className = 'btn mini-btn ghost';
+        renderCommunitySourcesModal();
+        renderCommunitySummaryInMainModal();
+        MH.toast('已将「' + p.name + '」加入规则源草稿，记得点主弹窗保存', 'ok');
+      };
+      grid.appendChild(item);
+    });
+  }
+
+  // Toggle open/close when user clicks the "+ 推荐源" toolbar button.
+  function togglePresetsPanel() {
+    var panel = $('csPresetsPanel');
+    if (!panel) return;
+    if (panel.style.display !== 'none') {
+      panel.style.display = 'none';
+      return;
+    }
+    panel.style.display = '';
+    if (cachedPresets && cachedPresets.length) {
+      renderPresetGrid(cachedPresets, '');
+      return;
+    }
+    fetchAndRenderPresets();
+  }
+
+  // Always fetches presets and renders inside the panel (used for initial load and retry — never collapses).
+  var presetsInFlight = false;
+
+  function fetchAndRenderPresets() {
+    var panel = $('csPresetsPanel');
+    var grid = $('csPresetGrid');
+    var btnPresets = $('btnCsPresets');
+    if (!panel || !grid) return;
+    if (presetsInFlight) return;
+    presetsInFlight = true;
+    if (panel.style.display === 'none') panel.style.display = '';
+
+    grid.innerHTML = '<div class="mini-muted" style="grid-column:1 / -1;padding:14px;text-align:center">正在加载推荐源列表…</div>';
+    if (btnPresets) btnPresets.disabled = true;
+
+    fetchPresetsWithTimeout(8000).then(function (res) {
+      var list = (res && res.presets) || [];
+      if (list.length) {
+        cachedPresets = list;
+        renderPresetGrid(list, '');
+      } else {
+        renderPresetGrid(LOCAL_FALLBACK_PRESETS, '服务端暂未返回推荐源，已为你展示内置常用推荐列表。');
+      }
+    }).catch(function (e) {
+      var reason = friendlyRuleSourceError(e);
+      grid.innerHTML = '<div style="grid-column:1 / -1;padding:14px 14px 12px;border:1px solid var(--border);border-radius:11px;background:var(--panel);text-align:center">' +
+        '<div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px">推荐源列表加载失败</div>' +
+        '<div class="mini-muted" style="margin-bottom:10px">原因：' + esc(reason) + '。<br>你可以直接重试，或点击下方按钮手动添加任意规则源地址（推荐源只是快捷预设，不影响手动添加）。</div>' +
+        '<div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn mini-btn primary" id="btnCsRetryPresets">重新加载</button>' +
+          '<button type="button" class="btn mini-btn" id="btnCsUseFallbackPresets">使用内置推荐</button>' +
+          '<button type="button" class="btn mini-btn" id="btnCsManualAddFromFail">手动添加规则源</button>' +
+        '</div>' +
+      '</div>';
+
+      var retryBtn = $('btnCsRetryPresets');
+      if (retryBtn) {
+        retryBtn.onclick = function (ev) {
+          if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+          if (retryBtn.disabled) return;
+          retryBtn.disabled = true;
+          retryBtn.textContent = '正在重试…';
+          fetchAndRenderPresets();
+        };
+      }
+      var fbBtn = $('btnCsUseFallbackPresets');
+      if (fbBtn) fbBtn.onclick = function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        renderPresetGrid(LOCAL_FALLBACK_PRESETS, '当前展示内置推荐列表（推荐源地址加入草稿后，会在你点「保存并应用」时自动拉取，无需依赖此列表接口）。');
+      };
+      var manualBtn = $('btnCsManualAddFromFail');
+      if (manualBtn) manualBtn.onclick = function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        openCommunitySourceEditModal(-1);
+      };
+    }).finally(function () {
+      presetsInFlight = false;
+      if (btnPresets) btnPresets.disabled = false;
+    });
+  }
+
   function openRulePolicyModal() {
     Promise.all([
       MH.api('api/core-settings'),
@@ -1844,17 +2021,18 @@
     bindOnce($('btnCsAddNew'), function () { openCommunitySourceEditModal(-1); });
     bindOnce($('btnCsCancelEdit'), function () { MH.closeHostModal('communitySourceEditModal'); });
     bindOnce($('btnCsConfirmEdit'), saveCommunitySourceEdit);
-    bindOnce($('btnCsTestFetch'), function () {
+bindOnce($('btnCsTestFetch'), function () {
       var btn = $('btnCsTestFetch');
       var url = ($('csEditUrl') && $('csEditUrl').value || '').trim();
       var via = ($('csEditVia') && $('csEditVia').value) || 'DIRECT';
-      if (!url) { MH.toast('请先填写导入地址', 'warn'); return; }
+      if (!url || !/^https?:\/\//i.test(url)) { MH.toast('请先填写以 http:// 或 https:// 开头的导入地址', 'warn'); return; }
       MH.setBtnLoading(btn, true, '拉取中');
-      if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '正在测试拉取 URL…';
+      var box = $('csFetchCheckResult');
+      if (box) box.textContent = '正在尝试连接并下载规则源，请稍候（最长约 25 秒）…';
       MH.api('api/community-sources/test-fetch', { url: url, download_via: via }).then(function (r) {
-        if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '✓ ' + (r.message || '测试拉取成功');
+        if (box) box.textContent = '✓ ' + (r.message || '测试拉取成功，地址可用');
       }).catch(function (e) {
-        if ($('csFetchCheckResult')) $('csFetchCheckResult').textContent = '✕ ' + e.message;
+        if (box) box.textContent = '测试拉取未成功：' + friendlyRuleSourceError(e) + '。您仍可先保存该地址（保存后会自动通过镜像/后台任务拉取），或检查 URL 是否正确、是否需切换下载通道。';
       }).finally(function () { MH.setBtnLoading(btn, false); });
     });
     bindOnce($('btnCsBatchUpdate'), function () {
@@ -1882,41 +2060,7 @@
         MH.setBtnLoading(btn, false);
       });
     });
-    bindOnce($('btnCsPresets'), function () {
-      var panel = $('csPresetsPanel');
-      if (panel && panel.style.display !== 'none') { panel.style.display = 'none'; return; }
-      MH.api('api/community-sources/presets').then(function (res) {
-        var grid = $('csPresetGrid');
-        if (!grid) return;
-        grid.innerHTML = '';
-        var curUrls = {};
-        (rpDraft.communitySources || []).forEach(function (x) { curUrls[x.url] = true; });
-        (res.presets || []).forEach(function (p) {
-          var exists = !!curUrls[p.url];
-          var item = document.createElement('div');
-          item.className = 'cs-preset-item';
-          item.innerHTML = '<div style="min-width:0"><b style="font-size:12.5px;display:block">' + esc(p.name) + '</b><span class="mini-muted">' + esc(p.desc) + '</span></div>' +
-            '<button type="button" class="btn mini-btn ' + (exists ? 'ghost' : 'primary') + '">' + (exists ? '已添加' : '+ 添加') + '</button>';
-          var btn = item.querySelector('button');
-          if (exists) btn.disabled = true;
-          btn.onclick = function () {
-            if (!rpDraft.communitySources) rpDraft.communitySources = [];
-            if (rpDraft.communitySources.some(function (x) { return x.url === p.url; })) { btn.disabled = true; btn.textContent = '已添加'; return; }
-            rpDraft.communitySources.push({
-              id: 'cs-' + p.id.replace(/[^a-z0-9-]/gi, '-').toLowerCase() + '-' + Math.random().toString(36).slice(2, 5),
-              name: p.name, url: p.url, format: p.format || 'text', behavior: 'domain', enabled: true, download_via: 'DIRECT'
-            });
-            btn.disabled = true;
-            btn.textContent = '已添加';
-            btn.className = 'btn mini-btn ghost';
-            renderCommunitySourcesModal();
-            renderCommunitySummaryInMainModal();
-          };
-          grid.appendChild(item);
-        });
-        if (panel) panel.style.display = '';
-      }).catch(function (e) { MH.toast('读取推荐源失败：' + e.message, 'err'); });
-    });
+    bindOnce($('btnCsPresets'), togglePresetsPanel);
     bindOnce($('btnCsClosePresets'), function () { if ($('csPresetsPanel')) $('csPresetsPanel').style.display = 'none'; });
 
     var btnTest = $('btnRulePolicyTest');
