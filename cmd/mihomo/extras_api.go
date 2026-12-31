@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -52,7 +50,7 @@ func (a *App) handleChainProxiesUpsert(w http.ResponseWriter, r *http.Request) {
 		Groups  []string `json:"groups"`
 		Enabled *bool    `json:"enabled"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -162,7 +160,10 @@ func (a *App) handleChainProxiesUpsert(w http.ResponseWriter, r *http.Request) {
 	a.settings.Normalize()
 	a.mu.Unlock()
 
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -178,7 +179,10 @@ func (a *App) handleChainProxiesDelete(w http.ResponseWriter, r *http.Request) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	req.ID = strings.TrimSpace(req.ID)
 	req.Name = strings.TrimSpace(req.Name)
 	if req.ID == "" && req.Name == "" {
@@ -207,7 +211,10 @@ func (a *App) handleChainProxiesDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -316,7 +323,10 @@ func (a *App) handlePoolHealthRun(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TestDelays bool `json:"test_delays"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	a.poolHealth.mu.Lock()
 	if a.poolHealth.Running {
 		a.poolHealth.mu.Unlock()
@@ -369,7 +379,7 @@ func (a *App) handlePoolHealthClean(w http.ResponseWriter, r *http.Request) {
 		DeleteManual     bool     `json:"delete_manual"`      // if true, also delete manual nodes from pool; otherwise only detach from groups
 		DisableSubOrigin bool     `json:"disable_sub_origin"` // unused reserved flag
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -425,7 +435,10 @@ func (a *App) handlePoolHealthClean(w http.ResponseWriter, r *http.Request) {
 	a.settings.ChainProxies = keepChains
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()

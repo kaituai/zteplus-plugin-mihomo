@@ -111,7 +111,10 @@ func (a *App) handleExitInfoProbe(w http.ResponseWriter, r *http.Request) {
 		Node  string   `json:"node"`
 		Names []string `json:"names"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	req.Node = strings.TrimSpace(req.Node)
 	req.Group = strings.TrimSpace(req.Group)
 

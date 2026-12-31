@@ -58,30 +58,31 @@ type App struct {
 
 	settings config.Settings
 
-	mihomoPath    string
-	mihomoCmd     *exec.Cmd
-	mihomoMu      sync.Mutex
-	coreSwapMu    sync.Mutex
-	supOnce       sync.Once
-	rootCtx       context.Context
-	standbyMu     sync.Mutex
-	standby       *standbyHolder
-	wakeCh        chan struct{}
-	applyMu       sync.Mutex
-	subRefreshMu  sync.Mutex
-	plannedReload atomic.Bool
+	mihomoPath     string
+	mihomoCmd      *exec.Cmd
+	mihomoMu       sync.Mutex
+	coreSwapMu     sync.Mutex
+	supOnce        sync.Once
+	rootCtx        context.Context
+	standbyMu      sync.Mutex
+	standby        *standbyHolder
+	wakeCh         chan struct{}
+	applyMu        sync.Mutex
+	settingsSaveMu sync.Mutex
+	subRefreshMu   sync.Mutex
+	plannedReload  atomic.Bool
 
 	client       *engine.Client
 	streamClient *http.Client
 	fw           *firewall.Manager
-	notify      *Notifier
-	logBuf      *LogBuffer
-	connRates   *rateTracker
-	bwAutoJob   bandwidthAutoJob
-	poolHealth  poolHealthJob
-	benchSlotMu sync.Mutex
-	benchJob    benchJob
-	exitJob     exitJob
+	notify       *Notifier
+	logBuf       *LogBuffer
+	connRates    *rateTracker
+	bwAutoJob    bandwidthAutoJob
+	poolHealth   poolHealthJob
+	benchSlotMu  sync.Mutex
+	benchJob     benchJob
+	exitJob      exitJob
 }
 
 func main() {
@@ -105,9 +106,9 @@ func runMainApp() {
 	runDir := getenv("RPKG_RUNTIME_DIR", "/var/run/zteplus/rpkg-v1/mihomo")
 	webPort := envInt("RPKG_ADMIN_PORT", DefaultWebUIPort)
 
-	s, err := config.Load(configDir, dataDir)
-	if err != nil {
-		log.Printf("load settings warning: %v (using defaults)", err)
+	s, loadErr := config.Load(configDir, dataDir)
+	if loadErr != nil {
+		log.Printf("load settings warning: %v (using defaults; existing config will be preserved)", loadErr)
 		s = config.Default()
 	}
 	// Safety on cold start: avoid `global` mode during host readiness probes.
@@ -187,7 +188,9 @@ func runMainApp() {
 	} else {
 		a.reconcileFirewall(ctx, comp)
 	}
-	a.saveCurrentSettings()
+	if loadErr == nil {
+		a.saveCurrentSettings()
+	}
 
 	bootstrapTarget := strings.TrimSpace(os.Getenv("MIHOMO_BOOTSTRAP_CORE"))
 	if bootstrapTarget != "" {
@@ -310,7 +313,7 @@ func (a *App) requestFastCoreRestart() {
 	}
 }
 
-func (a *App) stopCoreAndWait() {
+func (a *App) stopCoreAndWait() bool {
 	a.plannedReload.Store(true)
 	a.mihomoMu.Lock()
 	cmd := a.mihomoCmd
@@ -323,10 +326,17 @@ func (a *App) stopCoreAndWait() {
 		alive := a.mihomoCmd != nil
 		a.mihomoMu.Unlock()
 		if !alive {
-			return
+			return true
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+	return false
+}
+
+func (a *App) startSupervisorSafely() {
+	a.coreSwapMu.Lock()
+	a.startSupervisor()
+	a.coreSwapMu.Unlock()
 }
 
 func (a *App) stopStandbyListeners() {
@@ -379,7 +389,9 @@ func (a *App) superviseMihomo(ctx context.Context) {
 		cmd.SysProcAttr = sysProcAttr()
 
 		startedAt := time.Now()
+		a.coreSwapMu.Lock()
 		if err := cmd.Start(); err != nil {
+			a.coreSwapMu.Unlock()
 			if a.plannedReload.Swap(false) {
 				select {
 				case <-ctx.Done():
@@ -405,6 +417,7 @@ func (a *App) superviseMihomo(ctx context.Context) {
 		a.mihomoMu.Lock()
 		a.mihomoCmd = cmd
 		a.mihomoMu.Unlock()
+		a.coreSwapMu.Unlock()
 		_ = os.WriteFile(filepath.Join(a.runDir, "mihomo.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
 		log.Printf("mihomo started (pid=%d)", cmd.Process.Pid)
 
@@ -521,7 +534,7 @@ func (a *App) streamHTTPClient() *http.Client {
 // writeConfigFile renders config.yaml and writes atomically into runDir.
 func (a *App) writeConfigFile() ([]byte, rules.CompileOutput, error) {
 	a.mu.RLock()
-	s := a.settings
+	s := a.settings.Clone()
 	a.mu.RUnlock()
 	_, manualOrdered, _ := parseManualNodes(s.ManualNodes)
 
@@ -670,13 +683,18 @@ func saveSettingsOnly(s config.Settings) error {
 	return config.SaveUser(getenv("RPKG_DATA_DIR", "/tmp"), s)
 }
 
-func (a *App) saveCurrentSettings() {
+func (a *App) saveCurrentSettings() error {
+	a.settingsSaveMu.Lock()
+	defer a.settingsSaveMu.Unlock()
+
 	a.mu.RLock()
-	s := a.settings
+	s := a.settings.Clone()
 	a.mu.RUnlock()
 	if err := config.SaveUser(a.dataDir, s); err != nil {
 		log.Printf("save user settings error: %v", err)
+		return err
 	}
+	return nil
 }
 
 func replaceEnv(env []string, key, val string) []string {

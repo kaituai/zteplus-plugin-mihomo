@@ -1,10 +1,64 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestUnpackBootstrapResponseTracksCompressedLength(t *testing.T) {
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	if _, err := gz.Write([]byte("synthetic core archive")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	unpack := func(src io.Reader, dstPath, format string) (int64, error) {
+		if format != "gz" {
+			t.Fatalf("unexpected archive format %q", format)
+		}
+		if _, err := io.Copy(io.Discard, src); err != nil {
+			return 0, err
+		}
+		elf := make([]byte, minCoreELFSizeBytes)
+		copy(elf[:4], []byte{0x7f, 'E', 'L', 'F'})
+		elf[4] = 2
+		elf[18] = 183
+		if err := os.WriteFile(dstPath, elf, 0o755); err != nil {
+			return 0, err
+		}
+		return int64(len(elf)), nil
+	}
+
+	newResponse := func(contentLength int64) *http.Response {
+		return &http.Response{Body: io.NopCloser(bytes.NewReader(archive.Bytes())), ContentLength: contentLength}
+	}
+
+	t.Run("complete response", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "mihomo")
+		if err := unpackBootstrapResponse(newResponse(int64(archive.Len())), dst, nil, "", unpack); err != nil {
+			t.Fatalf("complete response rejected: %v", err)
+		}
+	})
+
+	t.Run("incomplete response", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "mihomo")
+		resp := newResponse(int64(archive.Len() + 1))
+		if err := unpackBootstrapResponse(resp, dst, nil, "", unpack); err == nil {
+			t.Fatal("expected content-length mismatch")
+		}
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("mismatched response left destination behind: %v", err)
+		}
+	})
+}
 
 func TestStreamBootstrapGzELF(t *testing.T) {
 	gzPath := filepath.Join("..", "..", "dist", "mihomo-core-arm64-lean.gz")

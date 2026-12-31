@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/tls"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -76,14 +77,19 @@ func (a *App) handleCoreVersionGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (a *App) queryLatestRelease(ctx context.Context) (tag, assetURL string, err error) {
-	transports := []*http.Transport{
-		{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", a.httpPort)}), DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+func (a *App) queryLatestRelease(ctx context.Context) (tag, assetURL, assetSHA256 string, assetSize int64, err error) {
+	transportFactories := []func() *http.Transport{
+		func() *http.Transport {
+			return &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", a.httpPort)}), DisableKeepAlives: true}
+		},
+		func() *http.Transport {
+			return &http.Transport{Proxy: nil, DisableKeepAlives: true}
+		},
 	}
 	var b []byte
 	var statusCode int
-	for _, tr := range transports {
+	for _, makeTransport := range transportFactories {
+		tr := makeTransport()
 		cl := &http.Client{Transport: tr, Timeout: 15 * time.Second}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest", nil)
 		req.Header.Set("Accept", "application/vnd.github+json")
@@ -97,34 +103,65 @@ func (a *App) queryLatestRelease(ctx context.Context) (tag, assetURL string, err
 		statusCode = resp.StatusCode
 		resp.Body.Close()
 		if statusCode == 200 {
+			tr.CloseIdleConnections()
 			err = nil
 			break
 		}
+		tr.CloseIdleConnections()
 		err = fmt.Errorf("HTTP %d", statusCode)
 	}
 	var rel struct {
 		TagName string `json:"tag_name"`
 		Assets  []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"`
+			Size   int64  `json:"size"`
 		} `json:"assets"`
 	}
 	if err != nil || json.Unmarshal(b, &rel) != nil || rel.TagName == "" {
 		if err != nil {
-			return "", "", fmt.Errorf("查询失败：%w", err)
+			return "", "", "", 0, fmt.Errorf("查询失败：%w", err)
 		}
-		return "", "", fmt.Errorf("GitHub 返回异常（HTTP %d）", statusCode)
+		return "", "", "", 0, fmt.Errorf("GitHub 返回异常（HTTP %d）", statusCode)
 	}
 	for _, as := range rel.Assets {
-		if strings.HasPrefix(as.Name, "mihomo-linux-arm64-") && strings.HasSuffix(as.Name, ".gz") {
+		if as.Name == "mihomo-linux-arm64-"+rel.TagName+".gz" {
 			assetURL = as.URL
+			assetSHA256 = strings.TrimPrefix(as.Digest, "sha256:")
+			assetSize = as.Size
 			break
 		}
 	}
-	if assetURL == "" {
-		assetURL = fmt.Sprintf("https://github.com/MetaCubeX/mihomo/releases/download/%s/mihomo-linux-arm64-%s.gz", rel.TagName, rel.TagName)
+	if !isTrustedGitHubAssetURL(assetURL) || !isSHA256Hex(assetSHA256) || assetSize <= 0 || assetSize > 45<<20 {
+		return "", "", "", 0, fmt.Errorf("GitHub 发行版缺少可信的 ARM64 内核下载地址、SHA-256 或文件大小")
 	}
-	return rel.TagName, assetURL, nil
+	return rel.TagName, assetURL, assetSHA256, assetSize, nil
+}
+
+func isTrustedGitHubAssetURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "github.com") || u.User != nil {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/MetaCubeX/mihomo/releases/download/")
+}
+
+func isSecureDownloadURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
+func isSHA256Hex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) handleCoreVersionCheck(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +179,7 @@ func (a *App) handleCoreVersionCheck(w http.ResponseWriter, r *http.Request) {
 	upgState.mu.Unlock()
 
 	go func() {
-		tag, assetURL, err := a.queryLatestRelease(context.Background())
+		tag, assetURL, _, _, err := a.queryLatestRelease(context.Background())
 		upgState.mu.Lock()
 		defer upgState.mu.Unlock()
 		upgState.Running = false
@@ -170,6 +207,9 @@ type coreDownloadSrc struct {
 }
 
 func buildCoreDownloadSources(assetURL, customMirror string) []coreDownloadSrc {
+	if !isTrustedGitHubAssetURL(assetURL) {
+		return nil
+	}
 	var out []coreDownloadSrc
 	seen := map[string]bool{}
 	add := func(label, u string, proxy bool) {
@@ -185,12 +225,15 @@ func buildCoreDownloadSources(assetURL, customMirror string) []coreDownloadSrc {
 		if !strings.HasSuffix(m, "/") {
 			m += "/"
 		}
-		add("自定义镜像（代理通道）", m+assetURL, true)
-		add("自定义镜像（直连）", m+assetURL, false)
+		if mirrorURL, err := url.Parse(m); err == nil && mirrorURL.Scheme == "https" && mirrorURL.Host != "" && mirrorURL.User == nil {
+			add("自定义镜像（代理通道）", m+assetURL, true)
+			add("自定义镜像（直连）", m+assetURL, false)
+		}
 	}
 	add("gh-proxy 加速源（代理通道）", "https://gh-proxy.com/"+assetURL, true)
 	add("GitHub 官方源（代理通道）", assetURL, true)
 	add("gh-proxy 加速源（直连）", "https://gh-proxy.com/"+assetURL, false)
+	add("ghproxy.net 加速源（直连）", strings.Replace(assetURL, "https://github.com/", "https://ghproxy.net/https://github.com/", 1), false)
 	return out
 }
 
@@ -402,20 +445,42 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 	}
 
 	curPath := a.getMihomoPath()
-	// If target directory cannot fit rawELFSize, migrate to a tmpfs directory that can.
+	curELFSize, currentErr := verifyELFAtPath(curPath)
+	if currentErr != nil {
+		return "", fmt.Errorf("无法校验当前内核以建立安全回滚点：%w", currentErr)
+	}
+	// If replacement and its rollback copy cannot coexist in the current directory, stage the
+	// replacement in another tmpfs directory while preserving the running ELF.
 	targetPath := curPath
-	if err := ensureDirCapacityForBytes(filepath.Dir(curPath), uint64(rawELFSize)); err != nil {
+	needBytes := uint64(rawELFSize + int64(8<<20))
+	if dir, err := dirFreeBytes(filepath.Dir(curPath)); err != nil || dir < needBytes+uint64(curELFSize) {
 		altDir := a.pickLargestTmpfsDir(uint64(rawELFSize))
 		if altDir == "" {
 			return "", fmt.Errorf("内存盘剩余空间不足以容纳该内核（解压后约 %.1f MiB），已保留当前正常运行的内核。建议使用本插件内置/精简原生低内存内核（约 35 MiB）。", float64(rawELFSize)/1048576.0)
+		}
+		if filepath.Clean(altDir) == filepath.Clean(filepath.Dir(curPath)) {
+			return "", fmt.Errorf("当前内存盘无法同时保留运行内核和升级回滚副本，已保留当前内核")
 		}
 		targetPath = filepath.Join(altDir, "mihomo")
 	}
 	_ = os.MkdirAll(filepath.Dir(targetPath), 0o755)
 
 	a.coreSwapMu.Lock()
-	a.stopCoreAndWait()
-	_ = os.Remove(curPath)
+	if !a.stopCoreAndWait() {
+		a.coreSwapMu.Unlock()
+		return "", fmt.Errorf("等待 mihomo 退出超时，未替换当前内核")
+	}
+	backupPath := curPath + ".rollback"
+	if _, err := os.Stat(backupPath); err == nil {
+		if removeErr := os.Remove(backupPath); removeErr != nil {
+			a.coreSwapMu.Unlock()
+			return "", fmt.Errorf("清理上次升级回滚文件失败：%w", removeErr)
+		}
+	}
+	if err := os.Rename(curPath, backupPath); err != nil {
+		a.coreSwapMu.Unlock()
+		return "", fmt.Errorf("无法安全保留当前内核用于回滚：%w", err)
+	}
 	_ = os.Remove(curPath + ".stamp")
 	_ = os.Remove(curPath + ".bak")
 	_ = os.Remove(curPath + ".part")
@@ -425,16 +490,23 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 	}
 
 	if err := unpackGzToExecutable(stageGzPath, targetPath); err != nil {
-		_ = a.restoreBundledCore(curPath)
+		restoreErr := os.Rename(backupPath, curPath)
+		if restoreErr != nil {
+			restoreErr = a.restoreBundledCore(curPath)
+		}
 		a.setMihomoPath(curPath)
 		a.coreSwapMu.Unlock()
-		return "", fmt.Errorf("解压替换新内核失败（已恢复插件内置内核）：%w", err)
+		if restoreErr != nil {
+			a.startSupervisorSafely()
+			return "", fmt.Errorf("解压新内核失败，恢复旧内核也失败：新内核错误（%v），恢复错误（%v）", err, restoreErr)
+		}
+		a.startSupervisorSafely()
+		return "", fmt.Errorf("解压替换新内核失败，已恢复此前运行内核：%w", err)
 	}
 	a.setMihomoPath(targetPath)
 	a.coreSwapMu.Unlock()
 
 	a.startSupervisor()
-	a.requestFastCoreRestart()
 
 	upgState.mu.Lock()
 	upgState.Stage = "restarting"
@@ -457,14 +529,49 @@ func (a *App) activateStagedCoreGz(stageGzPath, expectedTag string) (string, err
 	}
 	if verifiedVer == "" {
 		a.coreSwapMu.Lock()
-		a.stopCoreAndWait()
-		_ = a.restoreBundledCore(curPath)
+		restoreErr := error(nil)
+		if !a.stopCoreAndWait() {
+			restoreErr = fmt.Errorf("等待失败版本内核退出超时")
+		} else {
+			_ = os.Remove(targetPath)
+			_ = os.Remove(targetPath + ".part")
+			if targetPath != curPath {
+				restoreErr = os.Rename(backupPath, curPath)
+				if restoreErr == nil {
+					_ = os.Remove(targetPath + ".stamp")
+				}
+			} else {
+				restoreErr = os.Rename(backupPath, curPath)
+			}
+			if restoreErr != nil {
+				restoreErr = a.restoreBundledCore(curPath)
+			}
+		}
 		a.setMihomoPath(curPath)
 		a.coreSwapMu.Unlock()
+		if restoreErr != nil {
+			return "", fmt.Errorf("新版本内核启动验证未通过，旧内核恢复失败：%w", restoreErr)
+		}
+		a.startSupervisorSafely()
+		verifiedRollback := false
+		for i := 0; i < 24; i++ {
+			time.Sleep(time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ver := a.getCurrentCoreVersion(ctx)
+			cancel()
+			if ver != "unknown" && ver != "" && (expectedTag == "" || normalizeVer(ver) != normalizeVer(expectedTag)) {
+				verifiedRollback = true
+				break
+			}
+		}
+		if !verifiedRollback {
+			return "", fmt.Errorf("新内核启动验证失败且旧内核控制器尚未恢复监听")
+		}
 		a.notifyIf("core_upgrade", "mihomo-core-rollback", "mihomo 内核升级已自动回滚",
-			fmt.Sprintf("新内核 %s 启动验证未通过，已自动恢复插件内置版本。", expectedTag), "warn", 0)
-		return "", fmt.Errorf("新版本内核启动异常，已自动恢复插件内置版本")
+			fmt.Sprintf("新内核 %s 启动验证未通过，已恢复并确认旧内核控制器就绪。", expectedTag), "warn", 0)
+		return "", fmt.Errorf("新版本内核启动异常，已恢复并验证旧内核")
 	}
+	_ = os.Remove(backupPath)
 	return verifiedVer, nil
 }
 
@@ -529,7 +636,7 @@ func (a *App) handleCoreVersionUpdate(w http.ResponseWriter, r *http.Request) {
 			upgState.mu.Unlock()
 		}
 
-		tag, assetURL, err := a.queryLatestRelease(context.Background())
+		tag, assetURL, assetSHA256, assetSize, err := a.queryLatestRelease(context.Background())
 		if err != nil {
 			fail("获取最新版本信息失败：" + err.Error())
 			return
@@ -556,7 +663,7 @@ func (a *App) handleCoreVersionUpdate(w http.ResponseWriter, r *http.Request) {
 			upgState.Progress = 12
 			upgState.mu.Unlock()
 
-			rawSz, derr := downloadGzToStage(s.url, stagePath, s.proxy, a.httpPort, 25*time.Minute, func(gzGot int64) {
+			rawSz, derr := downloadGzToStage(s.url, stagePath, s.proxy, a.httpPort, 25*time.Minute, assetSHA256, assetSize, func(gzGot int64) {
 				pct := 12 + int(gzGot*70/(22*1024*1024))
 				if pct > 82 {
 					pct = 82
@@ -571,6 +678,9 @@ func (a *App) handleCoreVersionUpdate(w http.ResponseWriter, r *http.Request) {
 			if derr == nil && rawSz >= minCoreELFSizeBytes {
 				downloaded = true
 				break
+			}
+			if derr == nil {
+				derr = fmt.Errorf("内核解压后体积过小（%.1f MB）", float64(rawSz)/1048576.0)
 			}
 			lastErr = derr
 			_ = os.Remove(stagePath)
@@ -718,20 +828,31 @@ func (a *App) handleCoreVersionUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func downloadGzToStage(rawURL, stagePath string, useProxy bool, httpPort int, timeout time.Duration, onBytes func(int64)) (int64, error) {
+func downloadGzToStage(rawURL, stagePath string, useProxy bool, httpPort int, timeout time.Duration, expectedSHA256 string, expectedSize int64, onBytes func(int64)) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	parsedURL, parseErr := url.Parse(rawURL)
+	if parseErr != nil || parsedURL.Scheme != "https" || parsedURL.Host == "" || parsedURL.User != nil {
+		return 0, fmt.Errorf("内核下载地址必须使用有效的 HTTPS URL")
+	}
 
 	tr := &http.Transport{
 		Proxy:               nil,
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: 15 * time.Second,
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 	}
 	if useProxy {
 		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", httpPort)})
 	}
-	cl := &http.Client{Transport: tr}
+	cl := &http.Client{
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" || req.URL.User != nil {
+				return fmt.Errorf("拒绝将内核下载重定向到不安全地址")
+			}
+			return nil
+		},
+	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	req.Header.Set("User-Agent", "mihomo-plugin-updater")
 	resp, err := cl.Do(req)
@@ -739,8 +860,39 @@ func downloadGzToStage(rawURL, stagePath string, useProxy bool, httpPort int, ti
 		return 0, err
 	}
 	defer resp.Body.Close()
+	if resp.Request == nil || !isSecureDownloadURL(resp.Request.URL.String()) {
+		return 0, fmt.Errorf("内核下载重定向到无效或不安全地址")
+	}
 	if resp.StatusCode != 200 {
 		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return stageAndValidateCoreGz(io.LimitReader(resp.Body, 45<<20), stagePath, onBytes)
+	if expectedSize <= 0 || expectedSize > 45<<20 || (resp.ContentLength >= 0 && resp.ContentLength != expectedSize) {
+		return 0, fmt.Errorf("内核压缩包长度不匹配（声明 %d，响应 %d）", expectedSize, resp.ContentLength)
+	}
+	rawSize, err := stageAndVerifyCoreGz(resp.Body, stagePath, expectedSHA256, expectedSize, onBytes)
+	if err != nil {
+		return 0, err
+	}
+	return rawSize, nil
+}
+
+func stageAndVerifyCoreGz(src io.Reader, stagePath, expectedSHA256 string, expectedSize int64, onBytes func(int64)) (int64, error) {
+	if expectedSize <= 0 || expectedSize > 45<<20 || !isSHA256Hex(expectedSHA256) {
+		return 0, fmt.Errorf("GitHub 发布资产的摘要或压缩包长度无效")
+	}
+	hash := sha256.New()
+	counter := &countingReader{r: io.LimitReader(src, expectedSize+1), sha: hash}
+	rawSize, err := stageAndValidateCoreGz(counter, stagePath, onBytes)
+	if err != nil {
+		return 0, err
+	}
+	if counter.n != expectedSize {
+		_ = os.Remove(stagePath)
+		return 0, fmt.Errorf("内核压缩包实际长度 %d 与 GitHub 声明 %d 不匹配", counter.n, expectedSize)
+	}
+	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), expectedSHA256) {
+		_ = os.Remove(stagePath)
+		return 0, fmt.Errorf("内核压缩包 SHA-256 与 GitHub 发行版摘要不匹配，已拒绝运行")
+	}
+	return rawSize, nil
 }

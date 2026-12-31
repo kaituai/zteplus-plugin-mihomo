@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -44,7 +43,7 @@ func (a *App) handlePoolDelayBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Names []string `json:"names"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

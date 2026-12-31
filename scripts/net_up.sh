@@ -26,8 +26,9 @@ if command -v iptables >/dev/null 2>&1; then
 
   iptables -t filter -N "$CH" >/dev/null 2>&1 || true
   iptables -t filter -A "$CH" -i lo -j ACCEPT >/dev/null 2>&1 || true
-  iptables -t filter -A "$CH" -i "$LAN_BR" -j ACCEPT >/dev/null 2>&1 || true
+  iptables -t filter -A "$CH" -i "$LAN_BR" -p tcp --dport "$REDIR_PORT" -j ACCEPT >/dev/null 2>&1 || true
   iptables -t filter -A "$CH" -p tcp --dport "$REDIR_PORT" -j DROP >/dev/null 2>&1 || true
+  iptables -t filter -A "$CH" -j RETURN >/dev/null 2>&1 || true
   iptables -t filter -I INPUT 1 -j "$CH" >/dev/null 2>&1 || true
 
   # Clean legacy guard chain from old "mihome" plugin ID if still hooked.

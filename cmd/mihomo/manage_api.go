@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -41,7 +39,7 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 		BandwidthAuto bool     `json:"bandwidth_auto"`
 		ClearUse      bool     `json:"clear_use,omitempty"` // from "挑成员": explicit selection overrides subscription `use`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -141,7 +139,10 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -157,7 +158,10 @@ func (a *App) handleGroupUpsert(w http.ResponseWriter, r *http.Request) {
 // handleGroupDelete removes a user group (built-in PROXY / AUTO-DELAY are protected) and cleans references.
 func (a *App) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Name string }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	name := sanitizeGroupName(req.Name)
 	if name == "PROXY" || name == "AUTO-DELAY" {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("内置主分组（PROXY / AUTO-DELAY）不可删除，仅可编辑；自建分组可随时删除"))
@@ -211,7 +215,10 @@ func (a *App) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -235,7 +242,7 @@ func (a *App) handleManualUpsert(w http.ResponseWriter, r *http.Request) {
 		Groups     []string `json:"groups"`
 		NewGroup   string   `json:"new_group"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -334,7 +341,10 @@ func (a *App) handleManualUpsert(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -356,7 +366,7 @@ func (a *App) handleSceneRulesSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SceneRules []config.SceneRuleSpec `json:"scene_rules"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -364,7 +374,10 @@ func (a *App) handleSceneRulesSave(w http.ResponseWriter, r *http.Request) {
 	a.settings.SceneRules = req.SceneRules
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -382,7 +395,10 @@ func (a *App) handleScenePresetSetup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Preset string `json:"preset"` // "play" (default) | "game"
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	a.mu.Lock()
 	if req.Preset == "game" {
@@ -405,7 +421,10 @@ func (a *App) handleScenePresetSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		a.settings.Normalize()
 		a.mu.Unlock()
-		a.saveCurrentSettings()
+		if err := a.saveCurrentSettings(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		if err := a.applyEngine(ctx); err != nil {
@@ -445,7 +464,10 @@ func (a *App) handleScenePresetSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -492,7 +514,7 @@ func (a *App) handleDevicePoliciesSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DevicePolicies []config.DevicePolicy `json:"device_policies"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -500,7 +522,10 @@ func (a *App) handleDevicePoliciesSave(w http.ResponseWriter, r *http.Request) {
 	a.settings.DevicePolicies = req.DevicePolicies
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()

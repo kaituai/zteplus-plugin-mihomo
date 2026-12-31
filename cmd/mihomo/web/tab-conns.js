@@ -426,7 +426,7 @@
         okText: '断开全部',
         danger: true,
         onConfirm: function () {
-          MH.api('api/connections/close', {}).then(function () {
+          MH.api('api/connections/close', { close_all: true }).then(function () {
             MH.toast('已断开全部活动连接', 'ok');
             loadConns(true);
           }).catch(function (e) { MH.toast('断开失败：' + e.message, 'err'); });

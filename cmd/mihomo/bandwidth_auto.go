@@ -243,9 +243,10 @@ func (a *App) evaluateBandwidthAutoGroupsForce(ctx context.Context, force bool, 
 						a.settings.Groups[i].Proxies = append([]string{bestNode}, removeStr(a.settings.Groups[i].Proxies, bestNode)...)
 					}
 				}
-				snap := a.settings
 				a.mu.Unlock()
-				_ = config.SaveUser(a.dataDir, snap)
+				if err := a.saveCurrentSettings(); err != nil {
+					log.Printf("[bw-auto] failed to save group %s selection: %v", g.Name, err)
+				}
 				_, _, _ = a.writeConfigFile()
 
 				log.Printf("[bw-auto] group %s switched from %s to %s: %s", g.Name, cur, bestNode, reason)
@@ -285,7 +286,10 @@ func (a *App) handleGroupBandwidthAuto(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 		Run    bool   `json:"run"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	req.Group = strings.TrimSpace(req.Group)
 
 	if req.Group != "" && req.Action == "toggle" {
@@ -304,7 +308,10 @@ func (a *App) handleGroupBandwidthAuto(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, fmt.Errorf("分组不存在"))
 			return
 		}
-		a.saveCurrentSettings()
+		if err := a.saveCurrentSettings(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 		a.applyEngineNoError()
 		if enabledNow {
 			go a.evaluateBandwidthAutoGroupsForce(context.Background(), true, req.Group)

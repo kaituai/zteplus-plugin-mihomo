@@ -356,7 +356,7 @@ func (a *App) handleRuleProviderEdit(w http.ResponseWriter, r *http.Request) {
 		DownloadVia *string `json:"download_via"`
 		Enabled     *bool   `json:"enabled"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -426,7 +426,10 @@ func (a *App) handleRuleProviderEdit(w http.ResponseWriter, r *http.Request) {
 	a.settings.RuleProviders[idx] = rp
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	// The plaintext cache is keyed by id but its content follows the URL.
 	_ = os.Remove(a.ruleListPath(id))
@@ -455,7 +458,7 @@ func (a *App) handleRuleProvidersReset(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<16, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -499,7 +502,10 @@ func (a *App) handleRuleProvidersReset(w http.ResponseWriter, r *http.Request) {
 	a.settings.RuleProviders[idx] = def
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	_ = os.Remove(a.ruleListPath(id))
 
@@ -527,7 +533,7 @@ func (a *App) handleRuleProviderUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<16, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +18,7 @@ import (
 // tab reports real numbers instead of a static button row.
 func (a *App) handleBackupOverview(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
-	s := a.settings
+	s := a.settings.Clone()
 	a.mu.RUnlock()
 
 	enabledRules := 0
@@ -47,12 +46,9 @@ func (a *App) handleBackupOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// settings.json is the actual backup payload stored on flash.
-	settingsPath := filepath.Join(a.configDir, "settings.json")
-	settingsBytes := int64(0)
-	if fi, err := os.Stat(settingsPath); err == nil {
-		settingsBytes = fi.Size()
-	}
+	settingsPath := filepath.Join(a.dataDir, "user_settings.json")
+	backupBytes, _ := json.MarshalIndent(s, "", "  ")
+	settingsBytes := int64(len(backupBytes))
 
 	// Regenerable MRS cache lives on tmpfs and is intentionally NOT backed up.
 	cacheBytes, cacheFiles := dirFootprint(a.cacheRuleDir())
@@ -104,13 +100,17 @@ func (a *App) handleSettingsReset(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Confirm string `json:"confirm"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if err := decodeJSON(r, 1<<16, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if strings.TrimSpace(req.Confirm) != "RESET-ALL-CONFIG" {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("重置需要显式确认，请先导出备份"))
 		return
 	}
 
 	a.mu.Lock()
+	previous := a.settings.Clone()
 	subs := append([]config.SubProvider(nil), a.settings.SubProviders...)
 	// Notify prefs are operator settings, not proxy config: keep them.
 	keepNotify := a.settings.Notify
@@ -119,15 +119,32 @@ func (a *App) handleSettingsReset(w http.ResponseWriter, r *http.Request) {
 	a.settings.Normalize()
 	a.mu.Unlock()
 
-	a.cleanupDeletedSubCaches(subs)
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		a.mu.Lock()
+		a.settings = previous
+		a.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	if err := a.applyEngine(ctx); err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+		a.mu.Lock()
+		a.settings = previous
+		a.mu.Unlock()
+		persistErr := a.saveCurrentSettings()
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 25*time.Second)
+		restoreErr := a.applyEngine(restoreCtx)
+		restoreCancel()
+		if persistErr != nil || restoreErr != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("配置重置未生效（%v），恢复旧配置时持久化错误（%v）、内核恢复错误（%v）", err, persistErr, restoreErr))
+			return
+		}
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("配置重置未生效，原配置已恢复：%w", err))
 		return
 	}
+	a.cleanupDeletedSubCaches(subs)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "配置已重置为出厂默认并热生效"})
 }
 

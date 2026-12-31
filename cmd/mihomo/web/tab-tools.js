@@ -12,8 +12,8 @@
   var reloadTriggered = false;
   function checkBuildId() {
     if (reloadTriggered) return;
-    MH.api('api/core-settings').then(function (cs) {
-      var bid = (cs && cs.build_id) || '';
+    MH.api('api/build-id').then(function (data) {
+      var bid = (data && data.build_id) || '';
       if (!bid) return;
       try {
         var prev = sessionStorage.getItem('mh_build_id') || '';

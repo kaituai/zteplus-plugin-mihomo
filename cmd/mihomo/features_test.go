@@ -70,7 +70,7 @@ func TestBuildCoreDownloadSourcesAndPayloadVerify(t *testing.T) {
 	// Build minimal valid ARM64 ELF header (EI_CLASS=2, e_machine=183) inside gzip and raw forms.
 	elf := make([]byte, 64)
 	copy(elf[:4], []byte{0x7f, 'E', 'L', 'F'})
-	elf[4] = 2   // 64-bit
+	elf[4] = 2    // 64-bit
 	elf[18] = 183 // AArch64
 
 	var gzBuf bytes.Buffer
@@ -160,14 +160,14 @@ func TestWriteConfigFileMaterializesAllPoolProxiesForDelay(t *testing.T) {
 		{ID: "sub2", Name: "SubB", URL: "https://example.com/2", Enabled: true},
 	}
 	a := &App{
-		runDir:   dir,
-		dataDir:  dir,
-		settings: s,
-		httpPort: DefaultHTTPPort,
+		runDir:    dir,
+		dataDir:   dir,
+		settings:  s,
+		httpPort:  DefaultHTTPPort,
 		redirPort: DefaultRedirPort,
-		dnsPort:  DefaultDNSPort,
-		ctlPort:  DefaultControllerPort,
-		secret:   "test",
+		dnsPort:   DefaultDNSPort,
+		ctlPort:   DefaultControllerPort,
+		secret:    "test",
 	}
 
 	raw, _, err := a.writeConfigFile()
@@ -227,3 +227,71 @@ func TestDecodeJSONLimit(t *testing.T) {
 	}
 }
 
+func TestDecodeJSONRejectsOversizedTrailingBytes(t *testing.T) {
+	body := "{\"mode\":\"rule\"}" + strings.Repeat(" ", 128)
+	request := httptest.NewRequest(http.MethodPost, "/api/mode", strings.NewReader(body))
+	var decoded struct {
+		Mode string `json:"mode"`
+	}
+	if err := decodeJSON(request, 32, &decoded); err == nil {
+		t.Fatal("expected trailing oversized content to be rejected")
+	}
+}
+
+func TestDecodeJSONRejectsMultipleValues(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/api/mode", strings.NewReader("{\"mode\":\"rule\"}{\"mode\":\"global\"}"))
+	var decoded struct {
+		Mode string `json:"mode"`
+	}
+	if err := decodeJSON(request, 128, &decoded); err == nil {
+		t.Fatal("expected multiple JSON values to be rejected")
+	}
+}
+
+func TestDecodeJSONAllowsEmptyOptionalBody(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/api/cache/fakeip/flush", nil)
+	var decoded struct {
+		CloseConnections bool `json:"close_connections"`
+	}
+	if err := decodeJSON(request, 64<<10, &decoded); err != nil {
+		t.Fatalf("empty optional request body should keep its default behavior: %v", err)
+	}
+}
+
+func TestWriteConfigFileDoesNotMutateSettingsDuringChainMaterialization(t *testing.T) {
+	runDir := t.TempDir()
+	settings := config.Default()
+	settings.SubProviders = []config.SubProvider{{ID: "sub1", Name: "sub1", URL: "https://example.com/sub", Enabled: true}}
+	settings.Groups = []config.ProxyGroupSpec{
+		{Name: "PROXY", Type: config.GroupTypeSelect, Proxies: []string{"DIRECT"}},
+		{Name: "AUTO-DELAY", Type: config.GroupTypeURLTest, Proxies: []string{"DIRECT"}},
+	}
+	settings.ChainProxies = []config.ChainProxySpec{{Name: "chain-node", Front: "front-node", Landing: "landing-node", Groups: []string{"PROXY"}, Enabled: true}}
+	a := &App{
+		runDir: runDir, dataDir: t.TempDir(), settings: settings,
+		ctlPort: DefaultControllerPort, secret: "test-secret", httpPort: DefaultHTTPPort,
+		redirPort: DefaultRedirPort, dnsPort: DefaultDNSPort, lanIP: "192.168.1.1",
+	}
+	providerPath := filepath.Join(runDir, "core-data", "providers", "sub1.yaml")
+	if err := os.MkdirAll(filepath.Dir(providerPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	providerYAML, err := yaml.Marshal(map[string]any{"proxies": []map[string]any{
+		{"name": "front-node", "type": "ss", "server": "front.example", "port": 443, "cipher": "aes-128-gcm", "password": "secret"},
+		{"name": "landing-node", "type": "ss", "server": "landing.example", "port": 443, "cipher": "aes-128-gcm", "password": "secret"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(providerPath, providerYAML, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	original := append([]string(nil), a.settings.Groups[0].Proxies...)
+	if _, _, err := a.writeConfigFile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.settings.Groups[0].Proxies) != len(original) || a.settings.Groups[0].Proxies[0] != original[0] {
+		t.Fatalf("rendering wrote virtual chain nodes into user settings: got %v, want %v", a.settings.Groups[0].Proxies, original)
+	}
+}

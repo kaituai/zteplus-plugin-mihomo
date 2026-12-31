@@ -32,14 +32,22 @@ const (
 
 // defaultBootstrapCoreURLs returns mirror-first URLs for our lean (uncompressed ELF, gzip stream) core.
 func defaultBootstrapCoreURLs() []string {
+	urls := make([]string, 0, 4)
 	if custom := strings.TrimSpace(os.Getenv("MIHOMO_BOOTSTRAP_URL")); custom != "" {
-		return []string{custom, "https://gh-proxy.com/" + bootstrapCoreAssetURL, bootstrapCoreAssetURL}
+		if u, err := url.Parse(custom); err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
+			urls = append(urls, custom)
+		}
 	}
-	return []string{
-		"https://gh-proxy.com/" + bootstrapCoreAssetURL,
+	return append(urls,
+		"https://gh-proxy.com/"+bootstrapCoreAssetURL,
 		bootstrapCoreAssetURL,
-		"https://ghproxy.net/" + bootstrapCoreAssetURL,
-	}
+		"https://ghproxy.net/"+bootstrapCoreAssetURL,
+	)
+}
+
+func trustedBootstrapURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 func proxyListenerAlive(port int) bool {
@@ -185,7 +193,15 @@ func (a *App) streamDownloadGzELF(rawURL, dstPath string, useProxy bool, httpPor
 	if useProxy {
 		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", httpPort)})
 	}
-	cl := &http.Client{Transport: tr}
+	cl := &http.Client{
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if !trustedBootstrapURL(req.URL.String()) {
+				return fmt.Errorf("bootstrap redirect to insecure URL rejected")
+			}
+			return nil
+		},
+	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	req.Header.Set("User-Agent", "mihomo-plugin-bootstrap")
 	resp, err := cl.Do(req)
@@ -196,23 +212,30 @@ func (a *App) streamDownloadGzELF(rawURL, dstPath string, useProxy bool, httpPor
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	return unpackBootstrapResponse(resp, dstPath, onBytes, bootstrapCoreSHA256, runStreamUnpackHelper)
+}
 
+func unpackBootstrapResponse(resp *http.Response, dstPath string, onBytes func(int64), expectedSHA string, unpack func(io.Reader, string, string) (int64, error)) error {
 	// Stream gz bytes straight into the unpack helper (zero extra .gz file on tmpfs), then verify SHA-256 of the ELF itself.
 	counter := &countingReader{r: io.LimitReader(resp.Body, 32<<20), onBytes: onBytes}
-	sz, uerr := runStreamUnpackHelper(counter.r, dstPath, "gz")
+	sz, uerr := unpack(counter, dstPath, "gz")
 	if uerr != nil {
 		return uerr
 	}
-	if bootstrapCoreSHA256 != "" {
+	if expectedSHA != "" {
 		gotSum := sha256HexOfFile(dstPath)
-		if !strings.EqualFold(gotSum, bootstrapCoreSHA256) {
+		if !strings.EqualFold(gotSum, expectedSHA) {
 			_ = os.Remove(dstPath)
-			return fmt.Errorf("内核 ELF SHA-256 校验不匹配（期望 %s…，实得 %s…），已拒绝运行", bootstrapCoreSHA256[:12], gotSum[:12])
+			return fmt.Errorf("内核 ELF SHA-256 校验不匹配（期望 %s…，实得 %s…），已拒绝运行", expectedSHA[:12], gotSum[:12])
 		}
 	}
 	if sz < minCoreELFSizeBytes || sz > maxLeanELFSizeBytes {
 		_ = os.Remove(dstPath)
 		return fmt.Errorf("解压后内核体积异常（%.1f MB）", float64(sz)/1048576.0)
+	}
+	if resp.ContentLength > 0 && counter.n != resp.ContentLength {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("精简内核压缩包长度不完整：读取 %d / %d 字节", counter.n, resp.ContentLength)
 	}
 	return nil
 }

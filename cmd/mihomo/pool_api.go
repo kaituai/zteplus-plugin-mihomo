@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -201,7 +199,7 @@ func (a *App) handleFavoritesSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Names []string `json:"names"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -226,7 +224,10 @@ func (a *App) handleFavoritesSave(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	a.settings.Favorites = out
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "favorites": out, "count": len(out)})
 }
 
@@ -235,7 +236,7 @@ func (a *App) handleFavoritesToggle(w http.ResponseWriter, r *http.Request) {
 		Name    string `json:"name"`
 		Enabled bool   `json:"enabled"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -264,7 +265,10 @@ func (a *App) handleFavoritesToggle(w http.ResponseWriter, r *http.Request) {
 	a.settings.Favorites = next
 	out := append([]string(nil), next...)
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "favorites": out, "favorited": !wasPresent})
 }
 
@@ -276,7 +280,7 @@ func (a *App) handlePoolAssign(w http.ResponseWriter, r *http.Request) {
 		Group  string   `json:"group"`
 		Action string   `json:"action"` // "add" | "remove"
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -340,7 +344,10 @@ func (a *App) handlePoolAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -364,7 +371,7 @@ func (a *App) handleManualAdd(w http.ResponseWriter, r *http.Request) {
 		Groups     []string `json:"groups"`
 		NewGroup   string   `json:"new_group"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -445,7 +452,10 @@ func (a *App) handleManualAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -465,7 +475,10 @@ func (a *App) handleManualAdd(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleManualRemove(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Names []string }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if len(req.Names) == 0 {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("未指定要移除的节点"))
 		return
@@ -497,7 +510,10 @@ func (a *App) handleManualRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
