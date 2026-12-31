@@ -248,6 +248,7 @@ def build(out_path: Path, key_path: Path | None = None, pub_out: Path | None = N
         os.close(fd)
         tmp_upx = Path(tmp_name)
         tmp_upx.write_bytes(lean_elf)
+        os.chmod(str(tmp_upx), 0o755)
         try:
             subprocess.check_call([upx_bin, "--best", "--lzma", "--force", str(tmp_upx)], timeout=300)
             upx_elf = tmp_upx.read_bytes()
