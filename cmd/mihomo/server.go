@@ -49,7 +49,17 @@ func decodeJSON(r *http.Request, maxBytes int64, dst any) error {
 	if maxBytes <= 0 {
 		maxBytes = 1 << 20
 	}
-	return json.NewDecoder(io.LimitReader(r.Body, maxBytes)).Decode(dst)
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > maxBytes {
+		return fmt.Errorf("请求体超过 %d 字节限制", maxBytes)
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	return json.Unmarshal(body, dst)
 }
 
 func (a *App) routes() http.Handler {
@@ -122,6 +132,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/logs/stream", a.handleLogsStream)
 
 	// Settings, notifications, backup/restore & core version upgrade
+	mux.HandleFunc("GET /api/build-id", a.handleBuildID)
 	mux.HandleFunc("GET /api/core-version", a.handleCoreVersionGet)
 	mux.HandleFunc("POST /api/core-version/check", a.handleCoreVersionCheck)
 	mux.HandleFunc("POST /api/core-version/update", a.handleCoreVersionUpdate)
@@ -188,7 +199,13 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	comp := rules.Compile(s)
-	proxyConns, directConns, totalDown := connSummary(ctx, a.client)
+	connSnapshot, connErr := a.connectionSnapshot(ctx)
+	proxyConns, directConns, totalDown := 0, 0, int64(0)
+	if connErr == nil {
+		proxyConns = connSnapshot.proxyConns
+		directConns = connSnapshot.directConns
+		totalDown = connSnapshot.totalDown
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              pingErr == nil,
@@ -214,6 +231,10 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"lan_proxy_on":    s.LANProxyEnabled,
 		"lan_proxy_port":  s.LANProxyPort,
 	})
+}
+
+func (a *App) handleBuildID(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"build_id": buildID})
 }
 
 func (a *App) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
@@ -315,13 +336,28 @@ func (a *App) handleModeSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
+	previous := a.settings.Clone()
 	a.settings.CoreMode = req.Mode
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := a.applyEngine(ctx); err != nil {
+		a.mu.Lock()
+		a.settings = previous
+		a.mu.Unlock()
+		persistErr := a.saveCurrentSettings()
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		restoreErr := a.applyEngine(restoreCtx)
+		restoreCancel()
+		if persistErr != nil || restoreErr != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("模式切换失败（%v），恢复旧设置时持久化错误（%v）、内核恢复错误（%v）", err, persistErr, restoreErr))
+			return
+		}
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
@@ -336,7 +372,10 @@ func (a *App) handleFakeIPFlush(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CloseConnections bool `json:"close_connections"`
 	}
-	_ = decodeJSON(r, 64<<10, &req)
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	if err := a.client.FlushFakeIP(ctx); err != nil {
@@ -571,7 +610,10 @@ func (a *App) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -621,7 +663,7 @@ func (a *App) handleNodeDelay(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleGroupsSave(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Groups []config.ProxyGroupSpec }
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -629,7 +671,10 @@ func (a *App) handleGroupsSave(w http.ResponseWriter, r *http.Request) {
 	a.settings.Groups = req.Groups
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -665,7 +710,11 @@ func (a *App) handleBenchmark(w http.ResponseWriter, r *http.Request) {
 		Group string   `json:"group"`
 		Names []string `json:"names"`
 	}
-	_ = decodeJSON(r, 1<<20, &req)
+	if err := decodeJSON(r, 1<<20, &req); err != nil {
+		a.benchJob.mu.Unlock()
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	var explicitNames []string
 	for _, n := range req.Names {
 		n = strings.TrimSpace(n)
@@ -803,23 +852,34 @@ func extractConcreteProxyNamesForGroup(raw json.RawMessage, groupName string) []
 func (a *App) handleConnections(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	raw, err := a.client.ConnectionsRaw(ctx)
+	snapshot, err := a.connectionSnapshot(ctx)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(raw)
+	_, _ = w.Write(snapshot.raw)
 }
 
 func (a *App) handleConnectionClose(w http.ResponseWriter, r *http.Request) {
-	var req struct{ ID string }
-	_ = decodeJSON(r, 64<<10, &req)
+	var req struct {
+		ID       string `json:"id"`
+		CloseAll bool   `json:"close_all"`
+	}
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	if req.CloseAll == (req.ID != "") {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("provide one connection id or explicitly set close_all"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	var err error
-	if strings.TrimSpace(req.ID) == "" {
+	if req.CloseAll {
 		err = a.client.CloseAllConnections(ctx)
 	} else {
 		err = a.client.CloseConnection(ctx, req.ID)
@@ -855,7 +915,7 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Providers []config.SubProvider `json:"providers"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -893,8 +953,10 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.mu.Unlock()
-	a.cleanupDeletedSubCaches(subs)
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	err := a.applyEngine(ctx)
@@ -903,6 +965,7 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	a.cleanupDeletedSubCaches(subs)
 
 	if len(needPullIDs) > 0 {
 		go func(ids []string) {
@@ -916,7 +979,10 @@ func (a *App) handleProvidersSave(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleProvidersUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct{ ID string }
-	_ = decodeJSON(r, 64<<10, &req)
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	id := strings.TrimSpace(req.ID)
 	// Non-blocking guard so frontend double-clicks / retry loops never queue parallel refreshes.
 	if !a.subRefreshMu.TryLock() {
@@ -932,7 +998,10 @@ func (a *App) handleProvidersUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleProvidersHealthcheck(w http.ResponseWriter, r *http.Request) {
 	var req struct{ ID string }
-	_ = decodeJSON(r, 64<<10, &req)
+	if err := decodeJSON(r, 64<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if req.ID == "" {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("id required"))
 		return
@@ -960,6 +1029,8 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 		"unified_delay":          a.settings.UnifiedDelay,
 		"ipv6_enabled":           a.settings.IPv6Enabled,
 		"fake_ip_filter":         a.settings.FakeIPFilter,
+		"direct_overrides":       a.settings.DirectOverrides,
+		"whitelist_mode":         a.settings.WhitelistMode,
 		"builtin_fake_ip_filter": rules.BuiltinFakeIPFilterDomains(),
 		"lan_proxy_enabled":      a.settings.LANProxyEnabled,
 		"lan_proxy_port":         a.settings.LANProxyPort,
@@ -984,6 +1055,8 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		UnifiedDelay      *bool               `json:"unified_delay"`
 		IPv6Enabled       *bool               `json:"ipv6_enabled"`
 		FakeIPFilter      *[]string           `json:"fake_ip_filter"`
+		DirectOverrides   *[]string           `json:"direct_overrides"`
+		WhitelistMode     *bool               `json:"whitelist_mode"`
 		LANProxyEnabled   *bool               `json:"lan_proxy_enabled"`
 		LANProxyPort      *int                `json:"lan_proxy_port"`
 		LANProxyUser      *string             `json:"lan_proxy_user"`
@@ -996,9 +1069,10 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	a.mu.Lock()
+	previous := a.settings.Clone()
 	needReload := false
 	flushFakeIP := false
-	a.mu.Lock()
 	if req.SnifferEnabled != nil && a.settings.SnifferEnabled != *req.SnifferEnabled {
 		a.settings.SnifferEnabled = *req.SnifferEnabled
 		needReload = true
@@ -1022,6 +1096,16 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.FakeIPFilter != nil {
 		a.settings.FakeIPFilter = *req.FakeIPFilter
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.DirectOverrides != nil {
+		a.settings.DirectOverrides = *req.DirectOverrides
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.WhitelistMode != nil && a.settings.WhitelistMode != *req.WhitelistMode {
+		a.settings.WhitelistMode = *req.WhitelistMode
 		needReload = true
 		flushFakeIP = true
 	}
@@ -1072,12 +1156,29 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settings.Normalize()
 	a.mu.Unlock()
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		a.mu.Lock()
+		a.settings = previous
+		a.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 
 	if needReload {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		if err := a.applyEngine(ctx); err != nil {
+			a.mu.Lock()
+			a.settings = previous
+			a.mu.Unlock()
+			persistErr := a.saveCurrentSettings()
+			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			restoreErr := a.applyEngine(restoreCtx)
+			restoreCancel()
+			if persistErr != nil || restoreErr != nil {
+				writeErr(w, http.StatusBadGateway, fmt.Errorf("设置热重载失败（%v），旧设置恢复错误（持久化 %v，内核 %v）", err, persistErr, restoreErr))
+				return
+			}
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
@@ -1111,7 +1212,7 @@ func (a *App) handleConfigExport(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleSettingsExport(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
-	s := a.settings
+	s := a.settings.Clone()
 	a.mu.RUnlock()
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -1124,9 +1225,13 @@ func (a *App) handleSettingsExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleSettingsImport(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, (4<<20)+1))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(raw) > 4<<20 {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("备份文件超过 4 MiB 限制"))
 		return
 	}
 	var imported config.Settings
@@ -1142,18 +1247,36 @@ func (a *App) handleSettingsImport(w http.ResponseWriter, r *http.Request) {
 	imported.Normalize()
 
 	a.mu.Lock()
-	a.settings = imported
+	previous := a.settings.Clone()
+	a.settings = imported.Clone()
 	subs := append([]config.SubProvider(nil), a.settings.SubProviders...)
 	a.mu.Unlock()
-	a.cleanupDeletedSubCaches(subs)
-	a.saveCurrentSettings()
+	if err := a.saveCurrentSettings(); err != nil {
+		a.mu.Lock()
+		a.settings = previous
+		a.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("配置已回退，保存导入结果失败：%w", err))
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	if err := a.applyEngine(ctx); err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+		a.mu.Lock()
+		a.settings = previous
+		a.mu.Unlock()
+		persistErr := a.saveCurrentSettings()
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 25*time.Second)
+		restoreErr := a.applyEngine(restoreCtx)
+		restoreCancel()
+		if persistErr != nil || restoreErr != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("导入热生效失败（%v），恢复旧配置时持久化错误（%v）、内核恢复错误（%v）", err, persistErr, restoreErr))
+			return
+		}
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("导入热生效失败，原配置已恢复：%w", err))
 		return
 	}
+	a.cleanupDeletedSubCaches(subs)
 	if len(subs) > 0 {
 		go a.refreshSubscriptions("")
 	}

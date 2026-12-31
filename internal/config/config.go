@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/nodes"
@@ -236,6 +237,40 @@ type Settings struct {
 	LegacyMode          string `json:"proxy_mode,omitempty"`
 	LegacySelected      string `json:"selected_node,omitempty"`
 	MigratedV1          bool   `json:"migrated_v1,omitempty"`
+	// DirectOverrides (优先直连·直连例外名单): domain suffixes always kept on DIRECT + real-ip, taking
+	// precedence over per-device proxy policies (`oversea`/`global`) and remote proxy rule sets (Issue #11).
+	DirectOverrides     []string `json:"direct_overrides,omitempty"`
+	// WhitelistMode (白名单分流模式，仿岚路「社区代理列表，其他直连」): when true in rule mode, only domains
+	// matching explicit proxy rules / enabled proxy rule-providers get Fake-IP and enter the tunnel; all other
+	// domains return real IPs for direct kernel forwarding so local proxy apps (subscriptions & node IPs) are
+	// never dragged into proxy tunnels.
+	WhitelistMode       bool `json:"whitelist_mode,omitempty"`
+}
+
+// Clone returns a copy whose mutable slices are independent of the source.
+func (s Settings) Clone() Settings {
+	s.Groups = append([]ProxyGroupSpec(nil), s.Groups...)
+	for i := range s.Groups {
+		s.Groups[i].Proxies = append([]string(nil), s.Groups[i].Proxies...)
+		s.Groups[i].Use = append([]string(nil), s.Groups[i].Use...)
+	}
+	s.RuleProviders = append([]RuleProviderSpec(nil), s.RuleProviders...)
+	s.Rules = append([]RuleItem(nil), s.Rules...)
+	s.SubProviders = append([]SubProvider(nil), s.SubProviders...)
+	s.SceneRules = append([]SceneRuleSpec(nil), s.SceneRules...)
+	for i := range s.SceneRules {
+		s.SceneRules[i].Domains = append([]string(nil), s.SceneRules[i].Domains...)
+	}
+	s.DevicePolicies = append([]DevicePolicy(nil), s.DevicePolicies...)
+	s.ManualNodes = append([]ManualNode(nil), s.ManualNodes...)
+	s.FakeIPFilter = append([]string(nil), s.FakeIPFilter...)
+	s.ChainProxies = append([]ChainProxySpec(nil), s.ChainProxies...)
+	for i := range s.ChainProxies {
+		s.ChainProxies[i].Groups = append([]string(nil), s.ChainProxies[i].Groups...)
+	}
+	s.Favorites = append([]string(nil), s.Favorites...)
+	s.DirectOverrides = append([]string(nil), s.DirectOverrides...)
+	return s
 }
 
 // Default builds a clean out-of-box configuration.
@@ -353,6 +388,10 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.IPv6Enabled)
 	case "fake_ip_filter":
 		_ = json.Unmarshal(v, &s.FakeIPFilter)
+	case "direct_overrides":
+		_ = json.Unmarshal(v, &s.DirectOverrides)
+	case "whitelist_mode":
+		_ = json.Unmarshal(v, &s.WhitelistMode)
 	case "lan_proxy_enabled":
 		_ = json.Unmarshal(v, &s.LANProxyEnabled)
 	case "lan_proxy_port":
@@ -838,6 +877,36 @@ func (s *Settings) Normalize() {
 		}
 	}
 	s.FakeIPFilter = cleanFF
+	// Normalize DirectOverrides as plain domain suffix strings (strip rule prefixes if pasted).
+	seenDO := map[string]bool{}
+	var cleanDO []string
+	for _, raw := range s.DirectOverrides {
+		line := strings.TrimSpace(strings.ToLower(raw))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		for _, prefix := range []string{"domain-suffix,", "domain,"} {
+			if strings.HasPrefix(line, prefix) {
+				line = strings.TrimPrefix(line, prefix)
+				if comma := strings.Index(line, ","); comma >= 0 {
+					line = line[:comma]
+				}
+			}
+		}
+		line = strings.TrimPrefix(line, "+.")
+		line = strings.TrimPrefix(line, "*.")
+		line = strings.TrimPrefix(line, ".")
+		line = strings.TrimSuffix(line, ".")
+		if line == "" || strings.ContainsAny(line, " /\\:@, ") || seenDO[line] {
+			continue
+		}
+		seenDO[line] = true
+		cleanDO = append(cleanDO, line)
+		if len(cleanDO) >= 512 {
+			break
+		}
+	}
+	s.DirectOverrides = cleanDO
 }
 
 func (s *Settings) GroupNames() map[string]bool {
@@ -850,6 +919,10 @@ func (s *Settings) GroupNames() map[string]bool {
 
 // SaveUser persists settings atomically into RPKG_DATA_DIR/user_settings.json.
 func SaveUser(dataDir string, s Settings) error {
+	saveUserMu.Lock()
+	defer saveUserMu.Unlock()
+
+	s = s.Clone()
 	s.Normalize()
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
@@ -859,12 +932,31 @@ func SaveUser(dataDir string, s Settings) error {
 		return err
 	}
 	dst := filepath.Join(dataDir, "user_settings.json")
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dataDir, ".user_settings-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return replaceSettingsFile(tmpPath, dst)
 }
+
+var saveUserMu sync.Mutex
 
 func isReservedSelfPort(p int) bool {
 	switch p {

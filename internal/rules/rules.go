@@ -328,6 +328,42 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
+	directCIDRSet := map[string]bool{}
+	// Priority direct overrides (优先直连·指定直连例外): BEFORE any per-device proxy policies and remote
+	// proxy rule sets so user-listed domains are never proxied even on full-proxy / oversea devices (Issue #11).
+	for _, dom := range s.DirectOverrides {
+		m := "DOMAIN-SUFFIX," + dom
+		out.MihomoRules = append(out.MihomoRules, m+",DIRECT")
+		fakeFilterRaw = append(fakeFilterRaw, m+",real-ip")
+		out.RuleCount++
+	}
+	// User explicit DIRECT rules (except SRC-IP-CIDR) also precede `global` per-device full-proxy so a
+	// user-added direct rule is never shadowed by a device-level blanket proxy policy (Issue #11).
+	prioritizeDirectCustomRules := s.CoreMode == config.CoreModeRule
+	emitCustomDirectRule := func(r config.RuleItem) bool {
+		m, ok := RuleToMihomo(r)
+		if !ok || strings.HasPrefix(m, "SRC-IP-CIDR,") {
+			return false
+		}
+		if strings.HasPrefix(m, "IP-CIDR") {
+			cidr := strings.TrimPrefix(strings.TrimPrefix(m, "IP-CIDR6,"), "IP-CIDR,")
+			directCIDRSet[cidr] = true
+			out.MihomoRules = append(out.MihomoRules, m+",DIRECT,no-resolve")
+		} else {
+			fakeFilterRaw = append(fakeFilterRaw, m+",real-ip")
+			out.MihomoRules = append(out.MihomoRules, m+",DIRECT")
+		}
+		out.RuleCount++
+		return true
+	}
+	if prioritizeDirectCustomRules {
+		for _, r := range s.Rules {
+			if r.Enabled && r.Target == "DIRECT" {
+				emitCustomDirectRule(r)
+			}
+		}
+	}
+
 	groupTargets := map[string]bool{"DIRECT": true, "REJECT": true}
 	for _, g := range s.Groups {
 		groupTargets[g.Name] = true
@@ -335,7 +371,6 @@ func Compile(s config.Settings) CompileOutput {
 	validTarget := func(t string) bool { return groupTargets[t] }
 
 	proxyCIDRSet := map[string]bool{}
-	directCIDRSet := map[string]bool{}
 
 	// 0) Per-device policies: `direct` (exempt) & `global` (full proxy) apply immediately after intranet locks.
 	// Track source CIDR mode per IP so changing mode replaces cleanly (no stale conflict between direct/proxy sets).
@@ -393,6 +428,13 @@ func Compile(s config.Settings) CompileOutput {
 				tgt = "PROXY"
 			}
 			hasOversea = true
+			if s.WhitelistMode {
+				// Whitelist mode: do NOT blanket-proxy the device via SRC-IP-CIDR; let explicit proxy rules
+				// (and matched Fake-IP domains) decide proxy, while everything else falls through to DIRECT.
+				setSrcMode(cidr, "oversea")
+				overseaCIDRs = append(overseaCIDRs, cidr)
+				continue
+			}
 			setSrcMode(cidr, "oversea")
 			overseaCIDRs = append(overseaCIDRs, cidr)
 			overseaDeviceRules = append(overseaDeviceRules, "SRC-IP-CIDR,"+cidr+","+tgt)
@@ -419,6 +461,9 @@ func Compile(s config.Settings) CompileOutput {
 	for _, r := range s.Rules {
 		if !r.Enabled {
 			continue
+		}
+		if prioritizeDirectCustomRules && r.Target == "DIRECT" {
+			continue // already emitted before device policies
 		}
 		m, ok := RuleToMihomo(r)
 		if !ok {
@@ -527,6 +572,13 @@ func Compile(s config.Settings) CompileOutput {
 	if dt == "" || !validTarget(dt) {
 		dt = "DIRECT"
 	}
+	if s.WhitelistMode && s.CoreMode == config.CoreModeRule {
+		// Whitelist mode: unlisted domains are real-ip DIRECT by design; global-direct explicit allowlist
+		// fallback target only if user selected DIRECT.
+		if dt != "REJECT" {
+			dt = "DIRECT"
+		}
+	}
 	out.MihomoRules = append(out.MihomoRules, "MATCH,"+dt)
 
 	// Finalize Fake-IP tail and iptables lists based on CoreMode.
@@ -551,7 +603,7 @@ func Compile(s config.Settings) CompileOutput {
 		// the default tail would be `MATCH,real-ip`, leaking overseas domains not in rs-gfw to direct real IPs
 		// (blocked -> ERR_CONNECTION_RESET). When any `oversea` policy exists, all non-real-ip (domestic/custom)
 		// domains receive Fake-IP and enter mihomo, where overseaCIDR rules and direct rules decide the exit.
-		if dtTailDirect && !(hasOversea && s.CoreMode == config.CoreModeRule) {
+		if (dtTailDirect || s.WhitelistMode) && !(hasOversea && s.CoreMode == config.CoreModeRule && !s.WhitelistMode) {
 			fakeFilterRaw = append(fakeFilterRaw, "MATCH,real-ip")
 		} else {
 			fakeFilterRaw = append(fakeFilterRaw, "MATCH,fake-ip")

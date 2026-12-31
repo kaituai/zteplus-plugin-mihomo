@@ -209,3 +209,62 @@ func TestCustomFakeIPFilterRuleAndGlobalModes(t *testing.T) {
 		t.Fatalf("global mode must preserve custom fake-ip-filter before MATCH,fake-ip: %v", outGlobal.FakeIPFilter)
 	}
 }
+
+func TestDirectOverridesAndWhitelistMode(t *testing.T) {
+	s := config.Default()
+	s.CoreMode = config.CoreModeRule
+	s.DefaultTarget = "DIRECT"
+	s.DirectOverrides = []string{"+.Yue.TO", "example.com"}
+	s.WhitelistMode = true
+	s.DevicePolicies = []config.DevicePolicy{
+		{IP: "192.168.5.5", Name: "PC", Mode: config.DeviceModeOversea, Target: "PROXY", Enabled: true},
+	}
+	s.Rules = []config.RuleItem{
+		{Type: "suffix", Value: "userdirect.com", Target: "DIRECT", Enabled: true},
+	}
+	s.RuleProviders = []config.RuleProviderSpec{
+		{ID: "rs-gfw", Behavior: "domain", Target: "PROXY", URL: "https://example.com/gfw.mrs", Enabled: true},
+	}
+	s.Normalize()
+	out := Compile(s)
+	idxOf := func(needle string) int {
+		for i, r := range out.MihomoRules {
+			if r == needle {
+				return i
+			}
+		}
+		return -1
+	}
+	iDO1 := idxOf("DOMAIN-SUFFIX,yue.to,DIRECT")
+	iDO2 := idxOf("DOMAIN-SUFFIX,example.com,DIRECT")
+	iProxySet := idxOf("RULE-SET,rs-gfw,PROXY")
+	iMatch := idxOf("MATCH,DIRECT")
+	if iDO1 < 0 || iDO2 < 0 || iProxySet < 0 || iMatch < 0 {
+		t.Fatalf("missing expected rules: %#v", out.MihomoRules)
+	}
+	if !(iDO1 < iDO2 && iDO2 < iProxySet && iProxySet < iMatch) {
+		t.Fatalf("direct overrides must precede proxy rules and MATCH: do1=%d do2=%d proxy=%d match=%d", iDO1, iDO2, iProxySet, iMatch)
+	}
+	if idxOf("SRC-IP-CIDR,192.168.5.5/32,PROXY") >= 0 {
+		t.Fatalf("whitelist mode must NOT add blanket SRC-IP-CIDR proxy for oversea device")
+	}
+	if last := out.FakeIPFilter[len(out.FakeIPFilter)-1]; last != "MATCH,real-ip" {
+		t.Fatalf("whitelist mode must use MATCH,real-ip tail, got %q", last)
+	}
+	s.WhitelistMode = false
+	s.DevicePolicies[0].Mode = config.DeviceModeGlobal
+	out2 := Compile(s)
+	iUserDir := -1
+	iGlobalDev := -1
+	for i, r := range out2.MihomoRules {
+		if r == "DOMAIN-SUFFIX,userdirect.com,DIRECT" && iUserDir < 0 {
+			iUserDir = i
+		}
+		if r == "SRC-IP-CIDR,192.168.5.5/32,PROXY" {
+			iGlobalDev = i
+		}
+	}
+	if iUserDir < 0 || iGlobalDev < 0 || iUserDir > iGlobalDev {
+		t.Fatalf("user DIRECT rule must precede device global proxy rule: userDir=%d globalDev=%d", iUserDir, iGlobalDev)
+	}
+}

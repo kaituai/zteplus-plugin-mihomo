@@ -687,6 +687,39 @@
         </div>
       </div>
 
+      <!-- 分流模式：白名单直连保护（仿岚路社区代理列表）与优先直连例外名单 -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:12px">
+          <div>
+            <h3 class="m0">白名单分流与优先直连例外（防止本机代理软件被连带代理）</h3>
+            <p class="muted sm" style="margin:4px 0 0">参考「岚路」社区白名单规则设计：开启「白名单模式」后，只有命中代理规则的域名才会进入代理隧道，其余域名（含本机代理软件的订阅与节点地址）一律返回真实 IP 直连（使用家庭住宅 IP）。</p>
+          </div>
+        </div>
+        <div class="stack">
+          <label class="row between inset" style="padding:11px 14px;cursor:pointer">
+            <div>
+              <div style="font-weight:600">启用白名单模式（仅代理命中的域名，未命中域名一律直连）</div>
+              <div class="mini-muted">开启后「海外代理·国内直连」等设备策略不再无差别代理全部海外 IP，仅代理命中规则库的海外域名，可彻底解决电脑运行其它代理软件时被改走代理出口 IP 导致节点超时的问题。</div>
+            </div>
+            <input type="checkbox" id="swWhitelistMode">
+          </label>
+          <div class="inset" style="padding:13px 16px">
+            <div class="row between wrap" style="margin-bottom:6px">
+              <span style="font-weight:600">优先直连域名名单（直连例外，优先级高于任何设备代理策略与规则库）</span>
+              <span id="directOverrideCountBadge" class="badge muted">0 条</span>
+            </div>
+            <textarea id="txtDirectOverrides" class="mono" rows="4" style="width:100%;resize:vertical" placeholder="每行一条域名（后缀匹配），例如你的代理软件订阅域名：&#10;yue.to&#10;example.com&#10;huahaiyun.online"></textarea>
+            <div class="row between wrap mt12" style="gap:8px;align-items:center">
+              <span class="mini-muted">命中后强制 DNS 返回真实 IP 且最高优先级 DIRECT（建议把代理软件的订阅域名填在这里，保存后自动清理 Fake-IP 缓存）。</span>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn ghost" id="btnClearDirectOverrides">清空</button>
+                <button type="button" class="btn primary" id="btnSaveDirectOverrides">保存并生效</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Fake-IP 跳过清单（fake-ip-filter） -->
       <div class="card">
         <div class="card-head" style="margin-bottom:12px">
