@@ -5,19 +5,20 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=92">
+  <link rel="stylesheet" href="style.css?v=93">
+  <link rel="stylesheet" href="dialog.css?v=93">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=92" defer></script>
-  <script src="modal.js?v=92" defer></script>
-  <script src="tab-conns.js?v=92" defer></script>
-  <script src="tab-groups.js?v=92" defer></script>
-  <script src="tab-nodes.js?v=92" defer></script>
-  <script src="tab-rules.js?v=92" defer></script>
-  <script src="tab-alert.js?v=92" defer></script>
-  <script src="tab-settings.js?v=92" defer></script>
-  <script src="tab-backup.js?v=92" defer></script>
-  <script src="tab-tools.js?v=92" defer></script>
-  <script src="app.js?v=92" defer></script>
+  <script src="core.js?v=93" defer></script>
+  <script src="modal.js?v=93" defer></script>
+  <script src="tab-conns.js?v=93" defer></script>
+  <script src="tab-groups.js?v=93" defer></script>
+  <script src="tab-nodes.js?v=93" defer></script>
+  <script src="tab-rules.js?v=93" defer></script>
+  <script src="tab-alert.js?v=93" defer></script>
+  <script src="tab-settings.js?v=93" defer></script>
+  <script src="tab-backup.js?v=93" defer></script>
+  <script src="tab-tools.js?v=93" defer></script>
+  <script src="app.js?v=93" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -114,10 +115,10 @@
               <button type="button" data-cf="proxy" aria-pressed="false">代理</button>
               <button type="button" data-cf="direct" aria-pressed="false">直连</button>
             </div>
-            <select id="connDeviceFilter" data-mini="1" style="width:136px">
+            <select id="connDeviceFilter" data-mini="1" style="--sel-w:136px;">
               <option value="all">全部设备</option>
             </select>
-            <select id="connSortBy" data-mini="1" style="width:118px">
+            <select id="connSortBy" data-mini="1" style="--sel-w:118px;">
               <option value="rate">按实时速率</option>
               <option value="down">按累计流量</option>
               <option value="time">按时间排序</option>
@@ -147,7 +148,7 @@
 
         <div id="logsView" style="display:none">
           <div class="toolbar-row mb12">
-            <select id="logLevelSelect" data-mini="1" style="width:155px">
+            <select id="logLevelSelect" data-mini="1" style="--sel-w:155px;">
               <option value="info">常规日志（Info+）</option>
               <option value="warning">仅警告与错误</option>
               <option value="error">仅错误（Error）</option>
@@ -221,7 +222,7 @@
       <div class="card group-sort-bar mb12">
         <div class="gsort-left">
           <span class="gsort-label">分组节点排序</span>
-          <select id="groupNodesSortBy" data-mini="1" style="width:132px">
+          <select id="groupNodesSortBy" data-mini="1" style="--sel-w:132px;">
             <option value="default">默认顺序</option>
             <option value="delay">按延迟排序</option>
             <option value="name">按名称排序</option>
@@ -260,14 +261,14 @@
         </div>
 
         <div class="toolbar-row pool-filter-bar mb12">
-          <select id="poolSourceFilter" data-mini="1" style="width:176px">
+          <select id="poolSourceFilter" data-mini="1" style="--sel-w:176px;">
             <option value="all">全部来源</option>
             <option value="__fav">★ 仅看收藏节点</option>
           </select>
-          <select id="poolProtoFilter" data-mini="1" style="width:162px">
+          <select id="poolProtoFilter" data-mini="1" style="--sel-w:162px;">
             <option value="all">全部协议</option>
           </select>
-          <select id="poolSortBy" data-mini="1" style="width:126px" title="排序方式：默认 / 延迟（从低到高） / 名称">
+          <select id="poolSortBy" data-mini="1" style="--sel-w:126px;" title="排序方式：默认 / 延迟（从低到高） / 名称">
             <option value="default">排序：默认</option>
             <option value="delay">排序：延迟</option>
             <option value="name">排序：名称</option>
@@ -282,7 +283,7 @@
             <span class="pool-sel-badge" id="poolSelectedCount">已选 0 条</span>
           </div>
           <div class="batch-bar-right">
-            <select id="poolBatchGroup" data-mini="1" style="width:136px"></select>
+            <select id="poolBatchGroup" data-mini="1" style="--sel-w:136px;"></select>
             <input id="poolBatchNewGroup" placeholder="或新分组名" maxlength="32">
             <button type="button" class="btn primary" id="btnPoolBatchAdd">加入分组</button>
             <button type="button" class="btn" id="btnPoolBatchRemove">移出分组</button>
@@ -370,7 +371,7 @@
           </div>
           <div class="head-actions">
             <button type="button" class="btn ghost" id="btnFlushFakeIP" title="立即清空内核 Fake-IP 映射缓存，让新规则和模式切换秒级生效">清 Fake-IP</button>
-            <div style="width:168px;flex-shrink:0"><select id="rpDefaultTarget" style="width:100%"></select></div>
+            <div class="target-select-box"><select id="rpDefaultTarget" style="width:100%"></select></div>
           </div>
         </div>
       </div>
@@ -405,7 +406,7 @@
             <p class="muted sm" style="margin:4px 0 0">越靠上优先级越高，支持拖动长条或点 ⤒ 一键置顶，支持直接粘贴标准 Clash 规则批量导入。</p>
           </div>
           <div class="head-actions">
-            <input id="ruleSearch" placeholder="筛选规则或备注" style="width:150px;height:34px;padding:5px 10px;font-size:12.5px">
+            <input id="ruleSearch" class="rule-search-input" placeholder="筛选规则或备注">
             <button type="button" class="btn" id="btnRuleConflicts" title="检查自定义规则与场景规则之间的遮蔽、重叠与走向冲突">冲突检查</button>
             <button type="button" class="btn primary" id="btnOpenRuleModal">+ 添加规则</button>
           </div>
@@ -585,7 +586,7 @@
             <p class="muted sm" style="margin:4px 0 0">修改端口或认证信息后点击保存立即生效，无需重启插件。</p>
           </div>
         </div>
-        <div class="lanshare-form-grid-v2" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px">
+        <div class="lanshare-form-grid-v2">
           <label class="fld m0">监听端口
             <input id="inpLanProxyPort" type="number" min="1024" max="65535" value="7890" class="mono">
           </label>
@@ -939,7 +940,7 @@
         <label class="rp-opt-left" style="cursor:pointer;margin:0"><input type="checkbox" id="rpDirectGames"><span>游戏平台域名直连</span><span class="mini-muted">Steam / Epic / 战网 / 主机平台优先直连</span></label>
         <div class="row" style="gap:8px;flex-wrap:wrap" id="rpTargetRow">
           <span class="mini-muted" id="rpPolicyTargetLabel" style="white-space:nowrap">兜底策略</span>
-          <div style="width:165px" id="rpPolicyTargetWrap"><select id="rpPolicyDefaultSel" style="width:100%"></select></div>
+          <div class="target-select-box" id="rpPolicyTargetWrap"><select id="rpPolicyDefaultSel" style="width:100%"></select></div>
         </div>
       </div>
 
@@ -968,7 +969,7 @@
       </div>
       <div class="rv-toolbar">
         <input type="search" id="dlSearchInput" placeholder="搜索域名…" autocomplete="off">
-        <select id="dlFilterKind" data-mini="1" style="width:120px">
+        <select id="dlFilterKind" data-mini="1" style="--sel-w:120px;">
           <option value="all">全部类型</option>
           <option value="exact">仅精确 (=)</option>
           <option value="suffix">仅后缀</option>
@@ -992,7 +993,7 @@
         <div class="mini-muted" style="margin-bottom:8px;color:var(--text)" id="dlInlineEditTitle">编辑域名</div>
         <div class="row wrap" style="gap:8px">
           <input type="text" id="dlEditDomain" placeholder="域名，如 example.com" style="flex:1;min-width:200px;height:34px;padding:5px 10px;font-size:13px">
-          <select id="dlEditKind" data-mini="1" style="width:150px">
+          <select id="dlEditKind" data-mini="1" style="--sel-w:150px;">
             <option value="suffix">后缀匹配（含子域名）</option>
             <option value="exact">精确匹配 (=)</option>
           </select>
@@ -1093,12 +1094,12 @@
       <div class="sub-update-bar mb12">
         <div class="sub-update-left">
           <span class="sm" style="font-weight:600;white-space:nowrap">订阅更新通道</span>
-          <select id="subUpdateModeSel" data-mini="1" style="width:205px">
+          <select id="subUpdateModeSel" data-mini="1" style="--sel-w:205px;">
             <option value="auto">自动（直连失败自动走代理）</option>
             <option value="direct">仅直连（不走代理）</option>
             <option value="proxy">仅走代理分组拉取</option>
           </select>
-          <select id="subUpdateGroupSel" data-mini="1" style="width:150px" title="拉取订阅使用的代理分组"></select>
+          <select id="subUpdateGroupSel" data-mini="1" style="--sel-w:150px;" title="拉取订阅使用的代理分组"></select>
           <button type="button" class="btn mini-btn" id="btnSaveSubUpdateMode">保存通道</button>
         </div>
         <span class="mini-muted" style="line-height:1.5">直连被重置/超时时自动改用代理分组拉取；只作用于订阅下载，无需开启全局代理。</span>
@@ -1144,7 +1145,7 @@
       <div class="row wrap between mb12" style="gap:10px">
         <span class="mini-muted">支持 mihomo 全部出站协议分享链接：VLESS、VMess、Shadowsocks (SS)、SSR、Trojan、Hysteria / Hy2、TUIC、AnyTLS、Mieru、Snell、WireGuard (含 WG/AWG)、SSH、ShadowQUIC、TrustTunnel、SOCKS5、HTTP/HTTPS。编辑改名无损保留全部传输参数。</span>
         <div class="row wrap" style="gap:8px;align-items:center;flex-shrink:0">
-          <select id="manualListSortBy" data-mini="1" style="width:132px" title="手动节点列表排序方式">
+          <select id="manualListSortBy" data-mini="1" style="--sel-w:132px;" title="手动节点列表排序方式">
             <option value="default">排序：默认</option>
             <option value="delay">排序：延迟</option>
             <option value="name">排序：名称</option>
@@ -1261,7 +1262,7 @@
         <input id="groupPickSearch" class="grow" placeholder="搜索节点名、协议、服务器或订阅标签">
         <button type="button" class="btn" id="btnGroupPickAll">全选筛选结果</button>
         <button type="button" class="btn ghost" id="btnGroupPickNone">清空勾选</button>
-        <select id="groupPickSortBy" data-mini="1" style="width:130px" title="挑成员列表排序：默认 / 延迟 / 名称">
+        <select id="groupPickSortBy" data-mini="1" style="--sel-w:130px;" title="挑成员列表排序：默认 / 延迟 / 名称">
           <option value="default">排序：默认</option>
           <option value="delay">排序：延迟</option>
           <option value="name">排序：名称</option>
@@ -1485,7 +1486,7 @@
           </div>
         </div>
 
-        <div class="ph-kpi-grid mb12" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px">
+        <div class="ph-kpi-grid mb12">
           <div class="ph-kpi kpi-blue" style="padding:13px 14px;border-radius:12px;background:var(--field);border:1px solid var(--border);display:flex;flex-direction:column;gap:5px">
             <span class="ph-kpi-label" style="font-size:12px;color:var(--muted)">线路总数</span>
             <strong class="ph-kpi-val" id="phStatTotal" style="font-size:22px;line-height:1.2;color:var(--text)">0</strong>
@@ -1512,7 +1513,7 @@
             <button type="button" data-phf="all" aria-pressed="false">全部线路</button>
           </div>
           <div class="ph-toolbar-right">
-            <select id="phSortBy" data-mini="1" style="width:122px">
+            <select id="phSortBy" data-mini="1" style="--sel-w:122px;">
               <option value="default">默认顺序</option>
               <option value="delay">按延迟排序</option>
               <option value="name">按名称排序</option>
@@ -1523,7 +1524,7 @@
         <div class="ph-table-area">
           <div id="phEmptyBox" class="ph-empty-box" style="display:none">当前筛选下没有需要关注的问题节点（或列表为空）</div>
           <div class="m-table-wrap ph-table-scroll" id="phTableWrap" style="max-height:310px;overflow-y:auto">
-            <table class="m-table" style="table-layout:fixed;width:100%">
+            <table class="m-table m-table-fixed mh-table-wide">
               <thead>
                 <tr>
                   <th style="width:34px"></th>
@@ -1568,14 +1569,14 @@
       </div>
       <div class="row wrap mb12" style="gap:8px;align-items:center">
         <input id="favModalSearch" class="grow" placeholder="搜索收藏节点名称、地址或协议">
-        <select id="favModalSortBy" data-mini="1" style="width:122px">
+        <select id="favModalSortBy" data-mini="1" style="--sel-w:122px;">
           <option value="default">默认顺序</option>
           <option value="delay">按延迟排序</option>
           <option value="name">按名称排序</option>
         </select>
       </div>
       <div class="m-table-wrap" style="max-height:380px;overflow-y:auto">
-        <table class="m-table" style="table-layout:fixed;width:100%">
+        <table class="m-table m-table-fixed mh-table-wide">
           <thead>
             <tr>
               <th style="width:34%">节点名称 / 地址</th>

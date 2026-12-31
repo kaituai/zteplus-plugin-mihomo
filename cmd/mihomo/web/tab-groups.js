@@ -107,7 +107,7 @@
       html += '</div>';
 
       html += '<div class="head-actions">';
-      html += '<select data-mini="1" class="g-sort-sel" data-group="' + esc(g.name) + '" title="本分组节点排序方式" style="width:122px">' +
+      html += '<select data-mini="1" class="g-sort-sel" data-group="' + esc(g.name) + '" title="本分组节点排序方式" style="--sel-w:122px">' +
         '<option value="default"' + (curSort === 'default' ? ' selected' : '') + '>排序：默认</option>' +
         '<option value="delay"' + (curSort === 'delay' ? ' selected' : '') + '>排序：延迟</option>' +
         '<option value="name"' + (curSort === 'name' ? ' selected' : '') + '>排序：名称</option>' +

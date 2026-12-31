@@ -192,7 +192,7 @@
 
   function sortModeSelectHtml(id, cur, styleStr) {
     cur = (cur === 'delay' || cur === 'name') ? cur : 'default';
-    return '<select id="' + esc(id) + '" data-mini="1" class="node-sort-select" style="' + (styleStr || 'width:126px') + '" title="排序方式：默认 / 延迟（从低到高） / 名称">' +
+    return '<select id="' + esc(id) + '" data-mini="1" class="node-sort-select" style="' + (styleStr || '--sel-w:126px') + '" title="排序方式：默认 / 延迟（从低到高） / 名称">' +
       '<option value="default"' + (cur === 'default' ? ' selected' : '') + '>排序：默认</option>' +
       '<option value="delay"' + (cur === 'delay' ? ' selected' : '') + '>排序：延迟</option>' +
       '<option value="name"' + (cur === 'name' ? ' selected' : '') + '>排序：名称</option>' +

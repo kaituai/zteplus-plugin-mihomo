@@ -209,6 +209,14 @@
         if (el) el.style.display = t === state.currentTab ? '' : 'none';
       });
       $('tabHint').textContent = TAB_HINTS[state.currentTab] || '';
+      var tabsBox = $('mainTabs');
+      if (tabsBox && tabsBox.scrollWidth > tabsBox.clientWidth) {
+        var activeBtn = tabsBox.querySelector('button[data-tab="' + state.currentTab + '"]');
+        if (activeBtn) {
+          var targetLeft = activeBtn.offsetLeft - (tabsBox.clientWidth - activeBtn.offsetWidth) / 2;
+          tabsBox.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+        }
+      }
       switchTabLoad();
     };
   });
