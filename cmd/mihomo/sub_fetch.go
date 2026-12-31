@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +27,27 @@ type subFetchResult struct {
 	NodeCount int
 	Userinfo  nodes.SubUserinfo
 	HasInfo   bool
+}
+
+const maxSubscriptionResponseBytes = 8 << 20
+
+func readSubscriptionResponse(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxSubscriptionResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxSubscriptionResponseBytes {
+		return nil, fmt.Errorf("订阅响应超过 8 MiB 限制")
+	}
+	return body, nil
+}
+
+func subscriptionRequestError(label string, err error) error {
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) && requestErr.Err != nil {
+		return fmt.Errorf("%s失败：%v", label, requestErr.Err)
+	}
+	return fmt.Errorf("%s失败：%v", label, err)
 }
 
 func (a *App) subFetchProxyURL() *url.URL {
@@ -107,24 +129,30 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 			Proxy:               nil,
 			DisableKeepAlives:   true,
 			TLSHandshakeTimeout: tlsTimeout,
-			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		}
 		if att.proxyURL != nil {
 			tr.Proxy = http.ProxyURL(att.proxyURL)
 		}
 		cl := &http.Client{Transport: tr, Timeout: clTimeout}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
-		req.Header.Set("User-Agent", "clash.meta/1.19")
+		req.Header.Set("User-Agent", "mihomo/v1.19.36 clash.meta/1.19")
 		resp, err := cl.Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("%s失败：%v", att.label, err)
+			lastErr = subscriptionRequestError(att.label, err)
 			continue
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		b, readErr := readSubscriptionResponse(resp.Body)
 		ct := resp.Header.Get("Content-Type")
 		uiHdr := resp.Header.Get("Subscription-Userinfo")
-		resp.Body.Close()
-		if err != nil || resp.StatusCode != 200 {
+		closeErr := resp.Body.Close()
+		if readErr == nil {
+			readErr = closeErr
+		}
+		if readErr != nil {
+			lastErr = fmt.Errorf("%s读取失败：%w", att.label, readErr)
+			continue
+		}
+		if resp.StatusCode != 200 {
 			lastErr = fmt.Errorf("%s返回 HTTP %d", att.label, resp.StatusCode)
 			continue
 		}
@@ -144,7 +172,7 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 			res.Userinfo = ui
 			res.HasInfo = true
 		}
-		log.Printf("[sub] provider %s fetched via %s (%d nodes)", sub.ID, att.label, res.NodeCount)
+		log.Printf("[sub] provider %s fetched via %s (%d nodes; by type: %s)", sub.ID, att.label, res.NodeCount, protocolSummary(parsed))
 		break
 	}
 	if len(body) == 0 {
@@ -156,6 +184,26 @@ func (a *App) fetchUniversalSubscription(sub config.SubProvider) (subFetchResult
 
 	a.writeSubProviderFiles(sub.ID, body)
 	return res, nil
+}
+
+// protocolSummary returns a compact per-protocol node count summary for subscription fetch logs
+// so operators can see at a glance when an airport returns only a subset of protocols (e.g. 0 HY2).
+func protocolSummary(proxies []nodes.Proxy) string {
+	counts := map[string]int{}
+	for _, p := range proxies {
+		t := strings.ToUpper(strings.TrimSpace(fmt.Sprint(p["type"])))
+		counts[t]++
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, counts[k]))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (a *App) refreshSubscriptions(targetID string) (succeeded int, failed int) {

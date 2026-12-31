@@ -64,7 +64,8 @@ func ParseSubscriptionUserinfo(hdr string) (SubUserinfo, bool) {
 // Supports TCP, Reality, WebSocket (ws), gRPC, HTTP/2 (network=http or h2, type=http) and xhttp.
 func ParseVlessLink(raw string) (Proxy, error) {
 	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
+	urlToParse, _ := normalizeAuthorityPorts(raw)
+	u, err := url.Parse(urlToParse)
 	if err != nil || !strings.EqualFold(u.Scheme, "vless") {
 		return nil, fmt.Errorf("invalid vless URL")
 	}
@@ -343,14 +344,32 @@ func normalizeSubProxy(m map[string]any, used map[string]bool) (Proxy, bool) {
 	if server == "" || server == "<nil>" {
 		return nil, false
 	}
-	if m["port"] == nil && fmt.Sprint(m["ports"]) == "" && fmt.Sprint(m["port-range"]) == "" {
+	if isPlaceholderServer(server, m["port"]) {
+		return nil, false
+	}
+	if m["port"] == nil && fmt.Sprint(m["ports"]) == "" && fmt.Sprint(m["ports"]) == "<nil>" && fmt.Sprint(m["port-range"]) == "" && fmt.Sprint(m["port-range"]) == "<nil>" {
 		return nil, false
 	}
 	p := Proxy(m)
 	p["type"] = t
+	// Ensure HY2 with only `ports` (no `port`) gets a port fallback for clients that read port,
+	// and normalize numeric-string `port` to int.
+	if v, ok := p["port"]; ok && v != nil {
+		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+			if n, err := strconv.Atoi(s); err == nil {
+				p["port"] = n
+			}
+		}
+	}
+	if (t == "hysteria2" || t == "mieru") && p["port"] == nil && fmt.Sprint(p["ports"]) != "" && fmt.Sprint(p["ports"]) != "<nil>" {
+		// Keep native `ports` for mihomo (supports port hopping), do not force fake port 0.
+	}
 	name := strings.TrimSpace(fmt.Sprint(m["name"]))
 	if name == "" || name == "<nil>" {
 		name = fmt.Sprintf("%s:%v", server, m["port"])
+	}
+	if isAirportPlaceholderName(name, server) {
+		return nil, false
 	}
 	if used[name] {
 		name = uniqueName(name, used)
@@ -360,6 +379,27 @@ func normalizeSubProxy(m map[string]any, used map[string]bool) (Proxy, bool) {
 	delete(p, "packet-encoding")
 	sanitizeVMessFields(p)
 	return p, true
+}
+
+// isPlaceholderServer identifies airport notice placeholder nodes (e.g. 127.0.0.1:9, 0.0.0.0:1)
+// which are not real proxies and pollute pool/delay tests.
+func isPlaceholderServer(server string, port any) bool {
+	s := strings.TrimSpace(server)
+	portStr := strings.TrimSpace(fmt.Sprint(port))
+	if (s == "127.0.0.1" || s == "localhost" || s == "0.0.0.0") && (portStr == "9" || portStr == "1" || portStr == "") {
+		return true
+	}
+	return false
+}
+
+func isAirportPlaceholderName(name, server string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if (strings.Contains(server, "127.0.0.1") || server == "localhost") &&
+		(strings.Contains(lower, "yue.to") || strings.Contains(lower, "官网") || strings.Contains(lower, "提示") ||
+			strings.Contains(lower, "客服") || strings.Contains(lower, "续费") || strings.Contains(lower, "订阅") || strings.Contains(lower, "更新")) {
+		return true
+	}
+	return false
 }
 
 // normalizeVMessCipher maps common VMess cipher aliases (e.g. SS's chacha20-ietf-poly1305 mistakenly
@@ -486,18 +526,36 @@ func parseCommonShareLink(raw string) (Proxy, bool) {
 		parseScheme = "trusttunnel"
 	}
 
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" {
+	// Pre-process non-numeric port specifications (port hopping: 20000-30000, multi-port: 443,8443,20000)
+	// so Go's url.Parse does not reject them with `invalid port after host`.
+	urlToParse, portsSpec := normalizeAuthorityPorts(raw)
+	u, err := url.Parse(urlToParse)
+	if err != nil {
+		// Second-chance fallback: escape spaces/control characters in userinfo that break url.Parse.
+		if sanitized, ok := sanitizeUserinfoURL(urlToParse); ok {
+			u, err = url.Parse(sanitized)
+		}
+	}
+	if err != nil || u == nil || u.Hostname() == "" {
 		return nil, false
 	}
 	port, _ := strconv.Atoi(u.Port())
-	if port < 1 || port > 65535 {
-		// Allow Mieru port-range links where u.Port() is like "2000-3000"
+	if (port < 1 || port > 65535) && portsSpec == "" {
 		return nil, false
+	}
+	firstPort := port
+	if portsSpec != "" {
+		if fp := firstPortFromSpec(portsSpec); fp > 0 {
+			firstPort = fp
+			port = fp
+		}
 	}
 	name := decodeFragment(u.Fragment)
 	if name == "" {
-		name = fmt.Sprintf("%s:%d", u.Hostname(), port)
+		name = fmt.Sprintf("%s:%d", u.Hostname(), firstPort)
+	}
+	if isPlaceholderServer(u.Hostname(), firstPort) {
+		return nil, false
 	}
 	q := u.Query()
 	get := func(k string) string { return strings.TrimSpace(q.Get(k)) }
@@ -742,30 +800,44 @@ func parseCommonShareLink(raw string) (Proxy, bool) {
 
 	switch parseScheme {
 	case "hysteria2", "hy2":
-		pass := u.User.Username()
-		if pw, ok := u.User.Password(); ok && pw != "" {
-			pass = pass + ":" + pw
+		pass := ""
+		if u.User != nil {
+			pass = u.User.Username()
+			if pw, ok := u.User.Password(); ok && pw != "" {
+				pass = pass + ":" + pw
+			}
+		}
+		if pass == "" {
+			pass = firstNonEmpty(get("auth"), get("password"), get("pass"))
+		}
+		if pass == "" || u.Hostname() == "" || firstPort < 1 {
+			return nil, false
 		}
 		p := Proxy{
 			"name":                  name,
 			"type":                  "hysteria2",
 			"server":                u.Hostname(),
-			"port":                  port,
+			"port":                  firstPort,
 			"password": pass,
+			"udp":                   true,
+		}
+		if portsSpec != "" {
+			p["ports"] = portsSpec
+			p["hop-interval"] = firstNonEmpty(get("hop-interval"), get("hop_interval"), get("interval"), "30")
 		}
 		if obfs := get("obfs"); obfs != "" && obfs != "none" {
 			p["obfs"] = obfs
-			if op := get("obfs-password"); op != "" {
+			if op := firstNonEmpty(get("obfs-password"), get("obfsPassword"), get("obfs_pass")); op != "" {
 				p["obfs-password"] = op
 			}
 		}
-		if sni := get("sni"); sni != "" {
+		if sni := firstNonEmpty(get("sni"), get("peer")); sni != "" {
 			p["sni"] = sni
 		}
-		if alpn := splitCSV(get("alpn")); len(alpn) > 0 {
+		if alpn := splitCSV(firstNonEmpty(get("alpn"), "h3")); len(alpn) > 0 {
 			p["alpn"] = alpn
 		}
-		if get("insecure") == "1" || strings.EqualFold(get("insecure"), "true") {
+		if insecure() {
 			p["skip-cert-verify"] = true
 		}
 		return p, true
@@ -1198,3 +1270,110 @@ func cloneProxy(p Proxy) Proxy {
 
 // IsIPHost returns true if server is a bare IP (no domain DNS resolution needed).
 func IsIPHost(s string) bool { return net.ParseIP(s) != nil }
+
+// normalizeAuthorityPorts rewrites a URL whose authority port contains range/multi-port characters
+// (e.g. host:20000-30000 or host:443,8443) into host:<firstPort> so net/url.Parse accepts it, and returns
+// the original port specification so callers can map it to `ports` for protocols that support hopping.
+// Only characters [0-9,\-~] are accepted in portsSpec to reject garbage safely.
+func normalizeAuthorityPorts(raw string) (string, string) {
+	idx := strings.Index(raw, "://")
+	if idx < 0 {
+		return raw, ""
+	}
+	rest := raw[idx+3:]
+	end := len(rest)
+	for i, c := range rest {
+		if c == '/' || c == '?' || c == '#' {
+			end = i
+			break
+		}
+	}
+	authority := rest[:end]
+	userPrefix := ""
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		userPrefix = authority[:at+1]
+		authority = authority[at+1:]
+	}
+	hostPart := authority
+	portPart := ""
+	if strings.HasPrefix(authority, "[") {
+		closeIdx := strings.Index(authority, "]")
+		if closeIdx < 0 {
+			return raw, ""
+		}
+		hostPart = authority[:closeIdx+1]
+		if closeIdx+2 < len(authority) && authority[closeIdx+1] == ':' {
+			portPart = authority[closeIdx+2:]
+		} else {
+			return raw, ""
+		}
+	} else {
+		colon := strings.LastIndex(authority, ":")
+		if colon < 0 {
+			return raw, ""
+		}
+		hostPart = authority[:colon]
+		portPart = authority[colon+1:]
+	}
+	hostPart = userPrefix + hostPart
+	if portPart == "" {
+		return raw, ""
+	}
+	isAllDigits := true
+	for _, c := range portPart {
+		if c < '0' || c > '9' {
+			isAllDigits = false
+			break
+		}
+	}
+	if isAllDigits {
+		return raw, ""
+	}
+	for _, c := range portPart {
+		if !((c >= '0' && c <= '9') || c == '-' || c == ',' || c == '~') {
+			return raw, ""
+		}
+	}
+	portsSpec := strings.ReplaceAll(portPart, "~", "-")
+	fp := firstPortFromSpec(portsSpec)
+	if fp < 1 || fp > 65535 {
+		return raw, ""
+	}
+	newAuthority := hostPart + ":" + strconv.Itoa(fp)
+	newURL := raw[:idx+3] + newAuthority + rest[end:]
+	return newURL, portsSpec
+}
+
+func firstPortFromSpec(spec string) int {
+	// Split by comma first (e.g. "443,20000-30000" or "20000-30000").
+	firstGroup := spec
+	if comma := strings.Index(spec, ","); comma >= 0 {
+		firstGroup = spec[:comma]
+	}
+	if dash := strings.Index(firstGroup, "-"); dash >= 0 {
+		firstGroup = firstGroup[:dash]
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(firstGroup))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
+func sanitizeUserinfoURL(raw string) (string, bool) {
+	idx := strings.Index(raw, "://")
+	if idx < 0 {
+		return "", false
+	}
+	rest := raw[idx+3:]
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return "", false
+	}
+	userinfo := rest[:at]
+	if !strings.Contains(userinfo, " ") {
+		return "", false
+	}
+	userinfo = strings.ReplaceAll(userinfo, " ", "%20")
+	return raw[:idx+3] + userinfo + rest[at:], true
+}

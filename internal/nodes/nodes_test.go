@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"encoding/base64"
+	"fmt"
 	"testing"
 )
 
@@ -94,3 +95,55 @@ func TestAllAdditionalMihomoProtocols(t *testing.T) {
 		t.Fatalf("expected all 6 YAML protocol nodes, got %d err=%v", len(list), err)
 	}
 }
+
+func TestHysteria2LinkVariantsAndPortHopping(t *testing.T) {
+	cases := []struct {
+		raw       string
+		wantPort  int
+		wantPorts string
+		wantPass  string
+	}{
+		{"hy2://pass123@hy.example.com:20000-30000?sni=a.com&obfs=salamander&obfs-password=sec&hop-interval=20#Hop", 20000, "20000-30000", "pass123"},
+		{"hysteria2://pass%40word@hy.example.com:443,8443,20000?sni=b.com&insecure=1#Multi", 443, "443,8443,20000", "pass@word"},
+		{"hy2://hy.example.com:20000~30000?auth=tokenPass#AuthParam", 20000, "20000-30000", "tokenPass"},
+		{"hy2://user:pass:word@hy.example.com:443?sni=c.com#ColonPass", 443, "", "user:pass:word"},
+		{"hy2://my pass@hy.example.com:443#SpacePass", 443, "", "my pass"},
+		{"hy2://[2001:db8::1]:20000-21000?sni=d.com&auth=tokenPass#IPv6Hop", 20000, "20000-21000", "tokenPass"},
+	}
+	for i, tc := range cases {
+		p, err := ParseShareLink(tc.raw)
+		if err != nil {
+			t.Fatalf("case %d (%s) parse failed: %v", i, tc.raw, err)
+		}
+		if p["type"] != "hysteria2" || p["port"] != tc.wantPort || fmt.Sprint(p["password"]) != tc.wantPass {
+			t.Fatalf("case %d unexpected proxy fields: %#v", i, p)
+		}
+		gotPorts := ""
+		if v, ok := p["ports"]; ok {
+			gotPorts = fmt.Sprint(v)
+		}
+		if gotPorts != tc.wantPorts {
+			t.Fatalf("case %d expected ports %q, got %q (%#v)", i, tc.wantPorts, gotPorts, p)
+		}
+	}
+}
+
+func TestPlaceholderAndYAMLPortHopFilter(t *testing.T) {
+	yamlDoc := []byte(`proxies:
+  - {name: HY2-YAML-Hop, type: hy2, server: h.example.com, ports: "20000-30000", password: pw}
+  - {name: Placeholder-1, type: socks5, server: 127.0.0.1, port: 9}
+  - {name: yue.to 官网提示, type: socks5, server: 127.0.0.1, port: 1080}
+  - {name: RealVless, type: vless, server: v.example.com, port: 443, uuid: u1}
+`)
+	list, err := ParseSubscription(yamlDoc, "text/yaml")
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 valid nodes after filtering placeholders, got %d: %#v", len(list), list)
+	}
+	if list[0]["type"] != "hysteria2" || fmt.Sprint(list[0]["ports"]) != "20000-30000" {
+		t.Fatalf("expected first node to be hy2 with ports preserved, got %#v", list[0])
+	}
+}
+
