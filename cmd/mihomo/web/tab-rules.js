@@ -1276,6 +1276,11 @@
       if (dg) { gBadge.style.display = ''; gBadge.textContent = '游戏平台直连'; }
       else { gBadge.style.display = 'none'; }
     }
+    var tgBadge = $('rulePolicyTgBadge');
+    if (tgBadge) {
+      if (!builtinOff || csEnabled > 0 || mode !== 'whitelist') { /* keep simple */ }
+      tgBadge.style.display = (!cs.telegram_proxy_off) ? '' : 'none';
+    }
     if ($('rulePolicyExceptCount')) $('rulePolicyExceptCount').textContent = String(overs.length);
     if ($('rulePolicyProxyCount')) $('rulePolicyProxyCount').textContent = String(povers.length);
     if ($('rulePolicyExceptPreview')) {
@@ -1302,6 +1307,8 @@
       proxyList: ((cs && cs.proxy_overrides) || []).slice(),
       directGames: !!(cs && cs.direct_games),
       communityBuiltinOff: !!(cs && cs.community_builtin_off),
+      telegramProxyOff: !!(cs && cs.telegram_proxy_off),
+      appleDirectOff: !!(cs && cs.apple_direct_off),
       communitySources: ((cs && cs.community_sources) || []).map(function (x) { return Object.assign({}, x); }),
       csSavedSnapshot: JSON.stringify((cs && cs.community_sources) || [])
     };
@@ -1442,6 +1449,16 @@
         cbGames.checked = ctx.directGames;
         cbGames.onchange = function () { ctx.directGames = cbGames.checked; };
       }
+      var cbTg = q('rpTelegramProxy');
+      var cbApple = q('rpAppleDirect');
+      if (cbTg) {
+        cbTg.checked = !ctx.telegramProxyOff;
+        cbTg.onchange = function () { ctx.telegramProxyOff = !cbTg.checked; };
+      }
+      if (cbApple) {
+        cbApple.checked = !ctx.appleDirectOff;
+        cbApple.onchange = function () { ctx.appleDirectOff = !cbApple.checked; };
+      }
       if (btnCancel) btnCancel.onclick = function () { MH.closeHostModal('rulePolicyModal'); };
 
       if (btnTest) {
@@ -1547,6 +1564,8 @@
         proxy_overrides: pl.slice(),
         direct_games: !!ctx.directGames,
         community_builtin_off: !!ctx.communityBuiltinOff,
+        telegram_proxy_off: !!ctx.telegramProxyOff,
+        apple_direct_off: !!ctx.appleDirectOff,
         community_sources: (ctx.communitySources || []).map(function (x) {
           return Object.assign({}, x, { enabled: !!x.enabled });
         })

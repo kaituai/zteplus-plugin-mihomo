@@ -406,6 +406,8 @@ func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 			DirectGames         *bool    `json:"direct_games"`
 			CommunityBuiltinOff *bool    `json:"community_builtin_off"`
 		CommunitySources    *[]config.CommunitySourceSpec `json:"community_sources"`
+			TelegramProxyOff    *bool    `json:"telegram_proxy_off"`
+			AppleDirectOff      *bool    `json:"apple_direct_off"`
 		} `json:"draft"`
 	}
 	if err := decodeJSON(r, 64<<10, &req); err != nil || strings.TrimSpace(req.Input) == "" {
@@ -450,6 +452,12 @@ func (a *App) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.CommunitySources != nil {
 			s.CommunitySources = *d.CommunitySources
+		}
+		if d.TelegramProxyOff != nil {
+			s.TelegramProxyOff = *d.TelegramProxyOff
+		}
+		if d.AppleDirectOff != nil {
+			s.AppleDirectOff = *d.AppleDirectOff
 		}
 		s.Normalize()
 	}
@@ -1091,6 +1099,8 @@ func (a *App) handleCoreSettings(w http.ResponseWriter, r *http.Request) {
 		"direct_games":           a.settings.DirectGames,
 		"community_builtin_off":  a.settings.CommunityBuiltinOff,
 		"community_sources":      a.settings.CommunitySources,
+		"telegram_proxy_off":     a.settings.TelegramProxyOff,
+		"apple_direct_off":       a.settings.AppleDirectOff,
 		"builtin_fake_ip_filter": rules.BuiltinFakeIPFilterDomains(),
 		"lan_proxy_enabled":      a.settings.LANProxyEnabled,
 		"lan_proxy_port":         a.settings.LANProxyPort,
@@ -1123,6 +1133,8 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 		DirectGames       *bool               `json:"direct_games"`
 		CommunityBuiltinOff *bool             `json:"community_builtin_off"`
 		CommunitySources    *[]config.CommunitySourceSpec `json:"community_sources"`
+		TelegramProxyOff   *bool               `json:"telegram_proxy_off"`
+		AppleDirectOff     *bool               `json:"apple_direct_off"`
 		LANProxyEnabled   *bool               `json:"lan_proxy_enabled"`
 		LANProxyPort      *int                `json:"lan_proxy_port"`
 		LANProxyUser      *string             `json:"lan_proxy_user"`
@@ -1216,6 +1228,16 @@ func (a *App) handleCoreSettingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CommunitySources != nil {
 		a.settings.CommunitySources = *req.CommunitySources
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.TelegramProxyOff != nil && a.settings.TelegramProxyOff != *req.TelegramProxyOff {
+		a.settings.TelegramProxyOff = *req.TelegramProxyOff
+		needReload = true
+		flushFakeIP = true
+	}
+	if req.AppleDirectOff != nil && a.settings.AppleDirectOff != *req.AppleDirectOff {
+		a.settings.AppleDirectOff = *req.AppleDirectOff
 		needReload = true
 		flushFakeIP = true
 	}

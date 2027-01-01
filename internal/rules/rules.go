@@ -502,6 +502,16 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
+	// Apple Store & system update domains direct (默认开启补齐兜底策略短板): stays on DIRECT + real-ip
+	// before device proxy policies and remote rule sets; user explicit direct/proxy overrides above still win.
+	if s.CoreMode == config.CoreModeRule && !s.AppleDirectOff {
+		for _, dom := range AppleDirectDomains() {
+			out.MihomoRules = append(out.MihomoRules, "DOMAIN-SUFFIX,"+dom+",DIRECT")
+			fakeFilterRaw = append(fakeFilterRaw, "DOMAIN-SUFFIX,"+dom+",real-ip")
+			out.RuleCount++
+		}
+	}
+
 	// Game platform domains direct (游戏平台域名直连): wins over device policies and rule providers;
 	// explicit direct/proxy overrides and custom DIRECT rules above still win.
 	if s.CoreMode == config.CoreModeRule && s.DirectGames {
@@ -745,6 +755,28 @@ func Compile(s config.Settings) CompileOutput {
 		}
 	}
 
+	// Telegram mini-apps / official DC IP ranges proxy (默认开启补齐白名单域名规则盲区):
+	// Telegram mini-apps & voice/data sockets connect directly to official Telegram IP ranges without a domain,
+	// which otherwise fall through MATCH,DIRECT (or fake-ip-filter real-ip) and time out (Issue #11).
+	// Emitted after user direct/proxy overrides so user's node IP direct overrides always win.
+	if s.CoreMode == config.CoreModeRule && !s.TelegramProxyOff && ruleProxyTarget != "" && ruleProxyTarget != "DIRECT" {
+		tgPayload := make([]string, 0, len(TelegramProxyDomains()))
+		for _, dom := range TelegramProxyDomains() {
+			tgPayload = append(tgPayload, "+."+dom)
+		}
+		out.RuleProviders["tg-builtin-domain"] = map[string]any{
+			"type": "inline", "behavior": "domain", "payload": tgPayload,
+		}
+		out.MihomoRules = append(out.MihomoRules, "RULE-SET,tg-builtin-domain,"+ruleProxyTarget)
+		fakeFilterRaw = append(fakeFilterRaw, "RULE-SET,tg-builtin-domain,fake-ip")
+		out.RuleCount += len(tgPayload)
+		for _, cidr := range TelegramCIDRs() {
+			out.MihomoRules = append(out.MihomoRules, "IP-CIDR,"+cidr+","+ruleProxyTarget+",no-resolve")
+			proxyCIDRSet[cidr] = true
+			out.RuleCount++
+		}
+	}
+
 	// 3b) Per-device `oversea` policies: first protect pure-IP connections to China mainland IP ranges
 	// (critical for WeChat/long-connection sockets without SNI), then route remaining traffic to group.
 	if hasOversea && s.CoreMode != config.CoreModeDirect {
@@ -923,6 +955,31 @@ func DiagnoseDetailed(s config.Settings, input string) DiagnoseResult {
 	}
 	if s.CoreMode == config.CoreModeGlobal {
 		return DiagnoseResult{"全局代理模式（非内网全部走隧道）", "PROXY", !isIP, true}
+	}
+	if s.CoreMode == config.CoreModeRule {
+		if !s.AppleDirectOff && !isIP {
+			for _, dom := range AppleDirectDomains() {
+				if v == dom || strings.HasSuffix(v, "."+dom) {
+					return DiagnoseResult{"DOMAIN-SUFFIX," + dom + " (Apple 商店/更新直连保护)", "DIRECT", false, true}
+				}
+			}
+		}
+		if !s.TelegramProxyOff {
+			if isIP {
+				for _, cidr := range TelegramCIDRs() {
+					_, ipnet, err := net.ParseCIDR(cidr)
+					if err == nil && ipnet.Contains(net.ParseIP(v)) {
+						return DiagnoseResult{"IP-CIDR," + cidr + " (Telegram 官方网段代理)", ruleProxyTarget, true, true}
+					}
+				}
+			} else {
+				for _, dom := range TelegramProxyDomains() {
+					if v == dom || strings.HasSuffix(v, "."+dom) {
+						return DiagnoseResult{"DOMAIN-SUFFIX," + dom + " (Telegram 代理保护)", ruleProxyTarget, ruleProxyTarget != "DIRECT" && ruleProxyTarget != "REJECT", true}
+					}
+				}
+			}
+		}
 	}
 	if !isIP && s.DirectGames {
 		for _, dom := range BuiltinGamesDomains() {

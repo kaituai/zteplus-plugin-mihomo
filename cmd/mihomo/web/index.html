@@ -5,20 +5,20 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>分流代理</title>
   <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="style.css?v=105">
-  <link rel="stylesheet" href="dialog.css?v=105">
+  <link rel="stylesheet" href="style.css?v=112">
+  <link rel="stylesheet" href="dialog.css?v=112">
   <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="core.js?v=105" defer></script>
-  <script src="modal.js?v=105" defer></script>
-  <script src="tab-conns.js?v=105" defer></script>
-  <script src="tab-groups.js?v=105" defer></script>
-  <script src="tab-nodes.js?v=105" defer></script>
-  <script src="tab-rules.js?v=105" defer></script>
-  <script src="tab-alert.js?v=105" defer></script>
-  <script src="tab-settings.js?v=105" defer></script>
-  <script src="tab-backup.js?v=105" defer></script>
-  <script src="tab-tools.js?v=105" defer></script>
-  <script src="app.js?v=105" defer></script>
+  <script src="core.js?v=112" defer></script>
+  <script src="modal.js?v=112" defer></script>
+  <script src="tab-conns.js?v=112" defer></script>
+  <script src="tab-groups.js?v=112" defer></script>
+  <script src="tab-nodes.js?v=112" defer></script>
+  <script src="tab-rules.js?v=112" defer></script>
+  <script src="tab-alert.js?v=112" defer></script>
+  <script src="tab-settings.js?v=112" defer></script>
+  <script src="tab-backup.js?v=112" defer></script>
+  <script src="tab-tools.js?v=112" defer></script>
+  <script src="app.js?v=112" defer></script>
 </head>
 <body>
   <main class="stack">
@@ -325,6 +325,7 @@
               <span class="badge blue" id="rulePolicyModeBadge">默认规则分流</span>
               <span class="badge muted" id="rulePolicyBuiltinBadge" style="display:none">内置社区代理列表</span>
               <span class="badge muted" id="rulePolicyGamesBadge" style="display:none">游戏平台直连</span>
+              <span class="badge green" id="rulePolicyTgBadge" style="display:none">Telegram 网段代理</span>
             </div>
             <p class="muted sm" data-h5-info="rule-desc" style="margin:4px 0 0" id="rulePolicyModeDesc">按自定义规则、场景与规则库逐条匹配，未命中走兜底策略；直连例外与额外代理始终优先生效。</p>
           </div>
@@ -942,6 +943,17 @@
           <span class="mini-muted" id="rpPolicyTargetLabel" style="white-space:nowrap">兜底策略</span>
           <div class="target-select-box" id="rpPolicyTargetWrap"><select id="rpPolicyDefaultSel" style="width:100%"></select></div>
         </div>
+      </div>
+
+      <div class="rp-opt-row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <label class="rp-opt-left" style="cursor:pointer;margin:0;justify-content:space-between">
+          <span><input type="checkbox" id="rpTelegramProxy" checked style="margin-right:7px"><span>Telegram 域名与官方网段代理</span></span>
+          <span class="mini-muted">含官方 IP 段（小程序/通话无域名也能走代理）</span>
+        </label>
+        <label class="rp-opt-left" style="cursor:pointer;margin:0;justify-content:space-between">
+          <span><input type="checkbox" id="rpAppleDirect" checked style="margin-right:7px"><span>App Store / Apple 系统更新直连</span></span>
+          <span class="mini-muted">防止黑名单兜底走代理下载商店应用</span>
+        </label>
       </div>
 
       <div class="row wrap" style="gap:8px;margin-top:12px;align-items:center">

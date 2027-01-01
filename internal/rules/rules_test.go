@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kaituai/zteplus-plugin-mihomo/internal/config"
@@ -15,7 +16,9 @@ func TestCompileAndDiagnoseModes(t *testing.T) {
 		{Type: "src-ipc", Value: "10.10.0.17/32", Target: "PROXY", Enabled: true},
 	}
 	out := Compile(s)
-	if len(out.ProxyIPCIDRs) != 1 || out.ProxyIPCIDRs[0] != "93.184.216.0/24" {
+	mFirst, okFirst := RuleToMihomo(s.Rules[1])
+	wantProxyCIDR := strings.TrimPrefix(strings.TrimPrefix(mFirst, "IP-CIDR6,"), "IP-CIDR,")
+	if !okFirst || len(out.ProxyIPCIDRs) != len(TelegramCIDRs())+1 || !containsStr(out.ProxyIPCIDRs, wantProxyCIDR) {
 		t.Fatalf("unexpected proxy CIDRs: %v", out.ProxyIPCIDRs)
 	}
 	if len(out.ProxySrcCIDRs) != 1 || out.ProxySrcCIDRs[0] != "10.10.0.17/32" {
@@ -501,4 +504,96 @@ func idxOfIn(list []string, needle string) int {
 		}
 	}
 	return -1
+}
+
+func containsStr(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTelegramAndAppleGuardDefaults(t *testing.T) {
+	s := config.Default()
+	s.CoreMode = config.CoreModeRule
+	s.RulePolicyMode = "whitelist"
+	s.WhitelistMode = true
+	s.DefaultTarget = "DIRECT"
+	s.RuleProxyTarget = "PROXY"
+	s.Normalize()
+	out := Compile(s)
+
+	// Telegram CIDRs must appear in both MihomoRules and ProxyIPCIDRs so pure-IP traffic enters the tunnel via iptables.
+	idxTG := -1
+	for i, r := range out.MihomoRules {
+		if strings.HasPrefix(r, "IP-CIDR,") && strings.HasSuffix(r, ",PROXY,no-resolve") {
+			cidr := strings.TrimSuffix(strings.TrimPrefix(r, "IP-CIDR,"), ",PROXY,no-resolve")
+			if containsStr(TelegramCIDRs(), cidr) {
+				idxTG = i
+				break
+			}
+		}
+	}
+	if idxTG < 0 || !containsStr(out.ProxyIPCIDRs, TelegramCIDRs()[0]) {
+		t.Fatalf("expected Telegram CIDRs in MihomoRules and ProxyIPCIDRs, got rules sample=%d proxyCIDRs=%v", idxTG, out.ProxyIPCIDRs)
+	}
+	if !containsStr(out.FakeIPFilter, "RULE-SET,tg-builtin-domain,fake-ip") {
+		t.Fatalf("expected tg-builtin-domain in FakeIPFilter")
+	}
+	if r := DiagnoseDetailed(s, "91.108.56.10"); r.Target != "PROXY" || !r.Matched {
+		t.Fatalf("Telegram IP 91.108.56.10 should proxy by default in whitelist mode, got %+v", r)
+	}
+	if r := DiagnoseDetailed(s, "api.telegram.org"); r.Target != "PROXY" {
+		t.Fatalf("api.telegram.org should proxy by default in whitelist mode, got %+v", r)
+	}
+
+	// Apple domains must stay DIRECT even in outside mode and before Apple proxy rule sets.
+	s2 := config.Default()
+	s2.CoreMode = config.CoreModeRule
+	s2.RulePolicyMode = "outside"
+	s2.DefaultTarget = "PROXY"
+	s2.RuleProxyTarget = "PROXY"
+	s2.RuleProviders = []config.RuleProviderSpec{
+		{ID: "rs-oversea", Behavior: "domain", Target: "PROXY", URL: "https://example.com/oversea.mrs", Enabled: true},
+	}
+	s2.Normalize()
+	out2 := Compile(s2)
+	iApple := -1
+	iMatch := -1
+	for i, r := range out2.MihomoRules {
+		if r == "DOMAIN-SUFFIX:apps.apple.com,DIRECT" || r == "DOMAIN-SUFFIX,apps.apple.com,DIRECT" {
+			iApple = i
+		}
+		if r == "MATCH,PROXY" {
+			iMatch = i
+		}
+	}
+	if iApple < 0 || iMatch < 0 || iApple >= iMatch {
+		t.Fatalf("expected apps.apple.com DIRECT before MATCH,PROXY: apple=%d match=%d", iApple, iMatch)
+	}
+	if r := DiagnoseDetailed(s2, "apps.apple.com"); r.Target != "DIRECT" || !r.Matched {
+		t.Fatalf("apps.apple.com should be DIRECT by default in outside mode, got %+v", r)
+	}
+
+	// User explicit proxy override for an Apple domain must still beat built-in Apple direct guard.
+	s2.ProxyOverrides = []string{"apps.apple.com"}
+	s2.Normalize()
+	if r := DiagnoseDetailed(s2, "apps.apple.com"); r.Target != "PROXY" {
+		t.Fatalf("user proxy override for apps.apple.com must beat Apple direct guard, got %+v", r)
+	}
+
+	// Disable guards via Off flags.
+	s.TelegramProxyOff = true
+	s.AppleDirectOff = true
+	outOff := Compile(s)
+	for _, cidr := range TelegramCIDRs() {
+		if containsStr(outOff.ProxyIPCIDRs, cidr) {
+			t.Fatalf("Telegram CIDRs must not be in ProxyIPCIDRs when TelegramProxyOff=true")
+		}
+	}
+	if _, ok := outOff.RuleProviders["tg-builtin-domain"]; ok {
+		t.Fatalf("tg-builtin-domain must not exist when TelegramProxyOff=true")
+	}
 }

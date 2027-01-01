@@ -264,6 +264,12 @@ type Settings struct {
 	// CommunitySources (社区代理列表源): user-managed remote rule sets used in whitelist mode
 	// alongside the built-in offline community list.
 	CommunitySources []CommunitySourceSpec `json:"community_sources,omitempty"`
+	// TelegramProxyOff disables Telegram domain + official IP CIDR proxy guard (Issue #11).
+	// Default is false (enabled) so Telegram mini-apps / pure-IP DC sockets enter proxy in whitelist/outside modes.
+	TelegramProxyOff bool `json:"telegram_proxy_off,omitempty"`
+	// AppleDirectOff disables App Store / Apple software-update domain direct guard.
+	// Default is false (enabled) so App Store downloads stay on DIRECT in outside (黑名单) mode.
+	AppleDirectOff bool `json:"apple_direct_off,omitempty"`
 }
 
 // CommunitySourceSpec describes one remote rule-list source in the community proxy list.
@@ -438,6 +444,10 @@ func applyField(s *Settings, k string, v json.RawMessage) {
 		_ = json.Unmarshal(v, &s.CommunityBuiltinOff)
 	case "community_sources":
 		_ = json.Unmarshal(v, &s.CommunitySources)
+	case "telegram_proxy_off":
+		_ = json.Unmarshal(v, &s.TelegramProxyOff)
+	case "apple_direct_off":
+		_ = json.Unmarshal(v, &s.AppleDirectOff)
 	case "lan_proxy_enabled":
 		_ = json.Unmarshal(v, &s.LANProxyEnabled)
 	case "lan_proxy_port":
