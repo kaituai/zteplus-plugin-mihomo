@@ -2405,6 +2405,36 @@
         onConfirm: function () { runRPPreset('cn-broad'); }
       });
     };
+    function setAllRuleProvidersEnabled(on) {
+      if (!state.ruleProviders || !state.ruleProviders.length) {
+        MH.toast('当前没有规则集', 'warn');
+        return;
+      }
+      var changed = 0;
+      state.ruleProviders.forEach(function (rp) {
+        if (rp.enabled !== on) { rp.enabled = on; changed++; }
+      });
+      if (!changed) {
+        MH.toast(on ? '所有规则集已处于启用状态' : '所有规则集已处于停用状态', 'ok');
+        return;
+      }
+      saveRuleProviders(true).then(function () {
+        MH.toast(on ? '已一键启用全部 ' + state.ruleProviders.length + ' 个规则集' : '已一键停用全部规则集', 'ok');
+      });
+    }
+    if ($('btnEnableAllRP')) $('btnEnableAllRP').onclick = function () { setAllRuleProvidersEnabled(true); };
+    if ($('btnDisableAllRP')) {
+      $('btnDisableAllRP').onclick = function () {
+        MH.askConfirm({
+          title: '停用全部远程规则集',
+          message: '确定一键停用全部 ' + ((state.ruleProviders || []).length) + ' 个远程规则集吗？停用后仅按自定义规则、直连例外与兜底策略分流。',
+          okText: '全部停用',
+          danger: true,
+          onConfirm: function () { setAllRuleProvidersEnabled(false); }
+        });
+      };
+    }
+
     $('btnRefreshRP').onclick = function () {
       MH.api('api/rule-providers/refresh', {}).then(function () {
         MH.toast('已触发内核更新全部已启用的规则集', 'ok');

@@ -33,6 +33,7 @@ type Manager struct {
 	LanIface   string
 	RedirPort  int
 	RejectQUIC bool
+	QuicExemptIPCIDRs []string
 }
 
 // Apply reconciles custom chains idempotently (compatible with iptables v1.4.13: no -w, no --comment).
@@ -123,6 +124,11 @@ func (m *Manager) ApplyOversea(ctx context.Context, proxyDstCIDRs, directDstCIDR
 	if needQuic {
 		if out, err := m.exec(ctx, "-t", "filter", "-N", ChainGuard); err != nil {
 			return fmt.Errorf("create chain %s: %s", ChainGuard, out)
+		}
+		// Telegram official IP ranges keep UDP 443 allowed so mini-apps & voice/video calls work
+		// even while QUIC rejection is enabled for all other traffic (Issue #11).
+		for _, qc := range m.QuicExemptIPCIDRs {
+			_, _ = m.exec(ctx, "-t", "filter", "-A", ChainGuard, "-d", qc, "-p", "udp", "-j", "RETURN")
 		}
 		for _, priv := range reservedDstCIDRs {
 			_, _ = m.exec(ctx, "-t", "filter", "-A", ChainGuard, "-d", priv, "-j", "RETURN")

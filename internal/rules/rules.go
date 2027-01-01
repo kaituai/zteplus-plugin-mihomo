@@ -155,6 +155,8 @@ type CompileOutput struct {
 	RuleCount      int
 	ExemptSrcCIDRs []string // `direct` (整机直连·豁免) source CIDRs that must also bypass DNS redirect/Fake-IP
 	HasOversea     bool
+	// QuicExemptIPCIDRs are destination CIDRs exempted from QUIC/UDP-443 rejection so Telegram mini-apps and calls work while other QUIC is forced to TCP (Issue #11).
+	QuicExemptIPCIDRs []string
 }
 
 var builtinCaptiveDomains = []string{
@@ -852,6 +854,9 @@ func Compile(s config.Settings) CompileOutput {
 
 	if s.CoreMode == config.CoreModeDirect {
 		return out
+	}
+	if !s.TelegramProxyOff {
+		out.QuicExemptIPCIDRs = append([]string(nil), TelegramCIDRs()...)
 	}
 
 	for c := range directCIDRSet {
