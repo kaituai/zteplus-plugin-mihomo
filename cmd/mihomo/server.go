@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -166,10 +167,11 @@ func (a *App) routes() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		etag := fmt.Sprintf(`W/"%s"`, buildID)
+		sum := sha256.Sum256(b)
+		etag := fmt.Sprintf(`W/"%s-%x"`, buildID, sum[:8])
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "no-cache")
-		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && (inm == etag || inm == `"`+buildID+`"`) {
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

@@ -315,33 +315,77 @@
   }
 
   function openDevPolicyModal(idx) {
+    MH.closeHostModal('devPolicyModal');
     Promise.all([MH.ensureGroupNames(), MH.refreshDeviceMap(true)]).then(function () {
       var isEdit = idx >= 0;
       var dp = isEdit ? state.devicePolicies[idx] : null;
-      $('dpModalIdx').value = isEdit ? String(idx) : '-1';
-
-      var devSel = $('dpModalDevice');
-      var opts = '<option value="">-- 选择局域网在线/已知设备，或手动填 IP --</option>';
-      state.deviceList.forEach(function (dv) {
-        opts += '<option value="' + esc(dv.ip) + '">' + esc(dv.name) + ' (' + esc(dv.ip) + ')</option>';
-      });
-      devSel.innerHTML = opts;
-      devSel.value = dp ? dp.ip : '';
-      devSel.onchange = function () {
-        if (devSel.value) {
-          $('dpModalIp').value = devSel.value;
-          var dv = state.deviceMap[devSel.value];
-          if (dv && dv.name) $('dpModalName').value = dv.name;
+      var dlg = MH.openHostModal('devPolicyModal', isEdit ? ('编辑设备策略：' + (dp.name || dp.ip)) : '添加按设备分流策略', false);
+      function dq(id) {
+        if (dlg) {
+          var all = dlg.querySelectorAll('[id]');
+          for (var i = 0; i < all.length; i++) { if (all[i].id === id) return all[i]; }
         }
-      };
+        return $(id);
+      }
 
-      $('dpModalIp').value = dp ? dp.ip : '';
-      $('dpModalName').value = dp ? (dp.name || '') : '';
-      $('dpModalMode').value = dp ? (dp.mode || 'oversea') : 'oversea';
-      fillProxyGroupsOnly($('dpModalTarget'), dp ? dp.target : 'PROXY');
+      var devSel = dq('dpModalDevice');
+      if (devSel) {
+        // Reset custom-select markers on the freshly mounted select so enhanceSelect wraps it cleanly with latest options.
+        devSel.dataset.zpDone = '';
+        devSel.classList.remove('zp-native-hidden');
+        devSel.style.display = '';
+        var opts = '<option value="">-- 选择局域网在线/已知设备，或手动填 IP --</option>';
+        (state.deviceList || []).forEach(function (dv) {
+          opts += '<option value="' + esc(dv.ip) + '">' + esc(dv.name) + ' (' + esc(dv.ip) + ')</option>';
+        });
+        devSel.innerHTML = opts;
+        devSel.value = dp ? dp.ip : '';
+        devSel.onchange = function () {
+          if (devSel.value) {
+            if (dq('dpModalIp')) dq('dpModalIp').value = devSel.value;
+            var dv = (state.deviceMap || {})[devSel.value];
+            if (dv && dv.name && dq('dpModalName')) dq('dpModalName').value = dv.name;
+          }
+        };
+      }
+      if (dq('dpModalIdx')) dq('dpModalIdx').value = isEdit ? String(idx) : '-1';
+      if (dq('dpModalIp')) dq('dpModalIp').value = dp ? dp.ip : '';
+      if (dq('dpModalName')) dq('dpModalName').value = dp ? (dp.name || '') : '';
+      if (dq('dpModalMode')) dq('dpModalMode').value = dp ? (dp.mode || 'oversea') : 'oversea';
+      fillProxyGroupsOnly(dq('dpModalTarget'), dp ? dp.target : 'PROXY');
       updateDevPolicyModalFields();
-
-      MH.openHostModal('devPolicyModal', isEdit ? ('编辑设备策略：' + (dp.name || dp.ip)) : '添加按设备分流策略', false);
+      // Bind confirm button directly on THIS dialog so it never reads stale values from hidden #src-devPolicyModal.
+      var confirmBtn = dq('btnConfirmDevPolicy');
+      if (confirmBtn) {
+        confirmBtn.onclick = function () {
+          var curIdx = Number(dq('dpModalIdx') ? dq('dpModalIdx').value : '-1');
+          var ip = (dq('dpModalIp') ? dq('dpModalIp').value : '').trim().replace(/\/32$/, '');
+          var name = (dq('dpModalName') ? dq('dpModalName').value : '').trim();
+          var mode = (dq('dpModalMode') && dq('dpModalMode').value) || 'oversea';
+          var target = mode === 'direct' ? 'DIRECT' : ((dq('dpModalTarget') && dq('dpModalTarget').value) || 'PROXY');
+          if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+            MH.toast('请输入有效的局域网 IPv4 地址（例如 10.10.0.17）', 'err');
+            return;
+          }
+          if (!name && state.deviceMap[ip]) name = state.deviceMap[ip].name;
+          var item = { ip: ip, name: name, mode: mode, target: target, enabled: true };
+          if (curIdx >= 0 && state.devicePolicies[curIdx]) {
+            item.enabled = state.devicePolicies[curIdx].enabled !== false;
+            state.devicePolicies[curIdx] = item;
+          } else {
+            var found = -1;
+            state.devicePolicies.forEach(function (x, k) { if (x.ip === ip) found = k; });
+            if (found >= 0) state.devicePolicies[found] = item;
+            else state.devicePolicies.push(item);
+            view.devices.collapsed = false;
+          }
+          MH.closeHostModal('devPolicyModal');
+          saveDevicePolicies(true);
+        };
+      }
+      if (MH.syncDialogSelects) MH.syncDialogSelects();
+    }).catch(function (e) {
+      MH.toast('加载局域网设备列表失败：' + ((e && e.message) || e), 'err');
     });
   }
 
@@ -736,6 +780,7 @@
         '<div class="bar-target">' + targetPill('rp', idx, rp.target) + '</div>' +
         '<div class="bar-ops">' +
           '<div class="row-actions">' +
+            '<button type="button" class="btn ghost mini-btn rp-top" data-i="' + idx + '" ' + (idx === 0 ? 'disabled' : '') + ' title="一键置顶到最优先（最先匹配）">⤒</button>' +
             '<button type="button" class="btn ghost mini-btn rp-up" data-i="' + idx + '" ' + (idx === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
             '<button type="button" class="btn ghost mini-btn rp-down" data-i="' + idx + '" ' + (idx === state.ruleProviders.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
           '</div>' +
@@ -761,6 +806,13 @@
       if (!rp) return;
       var up = el.querySelector('.rp-up');
       if (up) up.onclick = function () { moveRP(idx, idx - 1); };
+      var topBtn = el.querySelector('.rp-top');
+      if (topBtn) topBtn.onclick = function () {
+        if (idx === 0) return;
+        var name = (state.ruleProviders[idx] && state.ruleProviders[idx].name) || rp.name || '';
+        moveRP(idx, 0);
+        MH.toast('已将「' + name + '」置顶到规则库最上方（最先匹配）', 'ok');
+      };
       var dn = el.querySelector('.rp-down');
       if (dn) dn.onclick = function () { moveRP(idx, idx + 1); };
       var en = el.querySelector('.rp-en');

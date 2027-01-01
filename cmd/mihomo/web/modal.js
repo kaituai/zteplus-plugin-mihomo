@@ -23,7 +23,7 @@
     var oldIds = [
       'mihomo-dialog-css', 'mihomo-dialog-css-v2', 'mihomo-dialog-css-v3', 'mihomo-dialog-css-v4',
       'mihomo-dialog-css-v5', 'mihomo-dialog-css-v6', 'mihomo-dialog-css-v7', 'mihomo-dialog-css-v8',
-      'mihomo-dialog-css-v9'
+      'mihomo-dialog-css-v10'
     ];
     oldIds.forEach(function (id) {
       var old = hd.getElementById(id);
@@ -82,6 +82,7 @@
     try { h.doc.removeEventListener('mousedown', h.onDocDown, true); } catch (_) {}
     try { h.doc.removeEventListener('touchstart', h.onDocDown, true); } catch (_) {}
     try { h.doc.removeEventListener('keydown', h.onDocKey, true); } catch (_) {}
+    try { if (h.win) h.win.removeEventListener('keydown', h.onDocKey, true); } catch (_) {}
     try { h.doc.removeEventListener('scroll', h.onScroll, true); } catch (_) {}
     try { window.removeEventListener('resize', h.onReposition); } catch (_) {}
     try { window.parent.removeEventListener('resize', h.onReposition); } catch (_) {}
@@ -90,56 +91,59 @@
   function positionMenu(wrap, menu, menuDoc) {
     var btn = wrap.querySelector('.select-trigger');
     if (!btn) return;
-    var isHostDialog = !!(menu.parentNode && menu.parentNode.tagName === 'DIALOG');
-    // Determine the physically visible viewport (host top window when seamless iframe).
-    var hostWin = window;
-    if (window.parent && window.parent !== window) {
-      try { if (window.parent.innerWidth && window.parent.innerHeight) hostWin = window.parent; } catch (_) {}
-    }
-    var vw = hostWin.innerWidth || window.innerWidth;
-    var vh = hostWin.innerHeight || window.innerHeight;
+    var parentDlg = menu.parentNode && menu.parentNode.tagName === 'DIALOG' ? menu.parentNode : null;
 
-    // Compute trigger rect in host top-window client coordinates.
+    if (parentDlg) {
+      // parentDlg has transform: translateY(-50%), so it IS the containing block for position:fixed descendants.
+      // Compute offsets relative to parentDlg's padding box and keep menu fully inside parentDlg's visible area.
+      var dr = parentDlg.getBoundingClientRect();
+      var rIn = btn.getBoundingClientRect();
+      var cw = parentDlg.clientWidth || dr.width;
+      var ch = parentDlg.clientHeight || dr.height;
+      var padLeft = parseFloat(getComputedStyle(parentDlg).paddingLeft || '0') || 0;
+
+      var menuW = Math.max(120, Math.min(rIn.width || 240, cw - 24));
+      menu.style.width = menuW + 'px';
+      menu.style.minWidth = menuW + 'px';
+      menu.style.position = 'fixed';
+      menu.style.zIndex = '2147483000';
+      menu.style.left = Math.max(8, Math.min(rIn.left - dr.left, cw - menuW - 8)) + 'px';
+      menu.style.bottom = 'auto';
+
+      var maxH = 280;
+      menu.style.maxHeight = maxH + 'px';
+      var mh = Math.min(menu.scrollHeight || maxH, maxH);
+      if (mh > maxH) mh = maxH;
+      var relTop = rIn.bottom - dr.top + 6;
+      var availBelow = ch - relTop - 10;
+      if (availBelow < 140 && (rIn.top - dr.top - 14) > availBelow) {
+        // Open upward inside dialog body
+        relTop = Math.max(8, (rIn.top - dr.top) - mh - 6);
+        menu.style.maxHeight = Math.max(110, Math.min(maxH, rIn.top - dr.top - 16)) + 'px';
+      } else {
+        // Clamp height so it never extends beyond bottom of dialog (prevents overflow:hidden clipping)
+        menu.style.maxHeight = Math.max(120, Math.min(maxH, availBelow)) + 'px';
+      }
+      menu.style.top = relTop + 'px';
+      return;
+    }
+
+    // Non-dialog fallback: mount on document body with viewport coordinates.
+    var vw = window.innerWidth || 1024;
+    var vh = window.innerHeight || 768;
     var r = btn.getBoundingClientRect();
-    var fr = { left: 0, top: 0 };
-    if (hostWin !== window) {
-      try {
-        var frect = window.frameElement.getBoundingClientRect();
-        fr.left = frect.left;
-        fr.top = frect.top;
-      } catch (_) {}
-    }
-    var hostLeft = r.left + fr.left;
-    var hostTop = r.top + fr.top;
-    var hostBottom = r.bottom + fr.top;
-
-    var menuW = Math.min(Math.max(r.width, Math.min(160, vw - 16)), vw - 16);
-    // Reserve bottom space for host floating dock on phones so menus never open under it.
-    var bottomReserve = vw <= 720 ? 76 : 12;
-    var usableBottom = vh - bottomReserve;
-    var availBelow = usableBottom - hostBottom - 6;
-    var availAbove = hostTop - 8;
-    var openUp = availBelow < 180 && availAbove > availBelow;
-    var maxH = Math.max(120, Math.min(280, (openUp ? availAbove : availBelow) - 6));
-
-    // Apply width/maxHeight first, then measure real rendered height for exact upward placement.
-    menu.style.width = menuW + 'px';
-    menu.style.minWidth = menuW + 'px';
-    menu.style.maxHeight = maxH + 'px';
+    var menuW2 = Math.min(Math.max(r.width, 160), vw - 16);
+    var maxH2 = Math.min(280, Math.max(120, vh - r.bottom - 20));
+    menu.style.position = 'fixed';
+    menu.style.zIndex = '2147483000';
+    menu.style.width = menuW2 + 'px';
+    menu.style.minWidth = menuW2 + 'px';
+    menu.style.maxHeight = maxH2 + 'px';
     menu.style.bottom = 'auto';
-
-    var hostMenuLeft = Math.max(8, Math.min(hostLeft, vw - menuW - 8));
-    var hostMenuTop;
-    if (openUp) {
-      var mh = menu.offsetHeight || maxH;
-      hostMenuTop = Math.max(8, hostTop - mh - 6);
-    } else {
-      hostMenuTop = Math.max(8, Math.min(hostBottom + 6, usableBottom - maxH - 4));
-    }
-
-    // Convert host-window coordinates into iframe-local fixed coordinates using top/left only.
-    menu.style.left = (hostMenuLeft - fr.left) + 'px';
-    menu.style.top = (hostMenuTop - fr.top) + 'px';
+    menu.style.left = Math.max(8, Math.min(r.left, vw - menuW2 - 8)) + 'px';
+    var mh2 = menu.offsetHeight || maxH2;
+    var top2 = r.bottom + 6 + mh2 > vh - 8 ? Math.max(8, r.top - mh2 - 6) : r.bottom + 6;
+    menu.style.top = top2 + 'px';
   }
 
   function syncTriggerLabel(sel, wrap) {
@@ -186,6 +190,8 @@
     btn.addEventListener('click', function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
+      // Guard against synthetic/native click fired by Enter key default action right after picking an option.
+      if (Date.now() - (wrap._lastPickedAt || 0) < 450) return;
       if (inDialog) {
         if (hostOpenSelect && hostOpenSelect.wrap === wrap) { closeHostOpenSelect(); return; }
         closeHostOpenSelect();
@@ -203,26 +209,86 @@
           item.setAttribute('role', 'option');
           item.innerHTML = '<span class="truncate">' + esc(opt.textContent) + '</span>' + (opt.value === curVal ? checkSVG : '');
           item.onclick = function (e) {
-            e.preventDefault();
-            e.stopPropagation();
+            if (e) { e.preventDefault(); e.stopPropagation(); }
+            // Close dropdown BEFORE mutating value/dispatching change so focus/mousedown handlers never reopen it.
             closeHostOpenSelect();
+            wrap._lastPickedAt = Date.now();
             sel.value = opt.value;
             syncTriggerLabel(sel, wrap);
             try { sel.dispatchEvent(new Event('change', { bubbles: false })); } catch (_) {}
           };
           menu.appendChild(item);
         });
-        var dlg = sel.closest('dialog') || docForSel.body;
-        dlg.appendChild(menu);
+        // Must live INSIDE the open <dialog> so it shares the browser's Top Layer (a menu on body can never
+        // rise above a showModal() dialog regardless of z-index). Position is computed relative to dlg's rect
+        // and clamped inside dlg so both transform offset and overflow:hidden clipping are avoided.
+        var hostDlg = sel.closest('dialog') || docForSel.body;
+        hostDlg.appendChild(menu);
         positionMenu(wrap, menu, docForSel);
         wrap.classList.add('open');
         btn.setAttribute('aria-expanded', 'true');
 
+        var kbIdx = -1;
+        var options = Array.prototype.slice.call(menu.querySelectorAll('.select-option'));
+        for (var oi = 0; oi < options.length; oi++) {
+          if (options[oi].classList.contains('selected')) { kbIdx = oi; break; }
+        }
+        function highlightKb(idx) {
+          if (!options.length) return;
+          kbIdx = (idx + options.length) % options.length;
+          options.forEach(function (o, i) {
+            o.classList.toggle('kb-focus', i === kbIdx);
+            o.setAttribute('aria-selected', i === kbIdx ? 'true' : 'false');
+          });
+          if (kbIdx >= 0) btn.setAttribute('aria-activedescendant', 'opt-' + kbIdx);
+          var cur = options[kbIdx];
+          if (cur && cur.scrollIntoView) {
+            try { cur.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+          }
+        }
+        options.forEach(function (o, i) {
+          if (!o.id) o.id = 'opt-' + i;
+          o.addEventListener('mouseenter', function () {
+            options.forEach(function (x) { x.classList.remove('kb-focus'); });
+            o.classList.add('kb-focus');
+            kbIdx = i;
+          });
+        });
+        if (kbIdx >= 0) highlightKb(kbIdx);
+
         var onDocDown = function (e) {
           if (!wrap.contains(e.target) && !menu.contains(e.target)) closeHostOpenSelect();
         };
+        var kbBusy = false;
         var onDocKey = function (e) {
-          if (e.key === 'Escape') { e.stopPropagation(); closeHostOpenSelect(); }
+          if (kbBusy) return;
+          if (e.key === 'Escape') {
+            kbBusy = true;
+            e.stopPropagation(); e.preventDefault();
+            closeHostOpenSelect();
+            kbBusy = false;
+          } else if (e.key === 'ArrowDown' || e.key === 'Down') {
+            e.stopPropagation(); e.preventDefault();
+            highlightKb(kbIdx + 1);
+          } else if (e.key === 'ArrowUp' || e.key === 'Up') {
+            e.stopPropagation(); e.preventDefault();
+            highlightKb(kbIdx - 1);
+          } else if (e.key === 'Enter') {
+            kbBusy = true;
+            e.stopPropagation(); e.preventDefault();
+            var pickOpt = (kbIdx >= 0 && options[kbIdx]) ? options[kbIdx] : null;
+            closeHostOpenSelect();
+            wrap._lastPickedAt = Date.now();
+            if (pickOpt) {
+              var optIdx = options.indexOf(pickOpt);
+              if (optIdx >= 0 && sel.options[optIdx]) {
+                sel.value = sel.options[optIdx].value;
+                syncTriggerLabel(sel, wrap);
+                try { sel.dispatchEvent(new Event('change', { bubbles: false })); } catch (_) {}
+              }
+            }
+            kbBusy = false;
+          }
         };
         var onRepo = function () {
           if (!menu.parentNode) return;
@@ -231,15 +297,19 @@
           if (br.bottom < 0 || br.top > (winForDialogHeight())) { closeHostOpenSelect(); return; }
           positionMenu(wrap, menu, docForSel);
         };
-        setTimeout(function () {
-          docForSel.addEventListener('mousedown', onDocDown, true);
-          docForSel.addEventListener('touchstart', onDocDown, true);
-          docForSel.addEventListener('keydown', onDocKey, true);
-          docForSel.addEventListener('scroll', onRepo, true);
-          window.addEventListener('resize', onRepo);
-          try { window.parent.addEventListener('resize', onRepo); } catch (_) {}
-        }, 0);
-        hostOpenSelect = { wrap: wrap, menu: menu, sel: sel, doc: docForSel, onDocDown: onDocDown, onDocKey: onDocKey, onScroll: onRepo, onReposition: onRepo };
+        var menuDoc = menu.ownerDocument || docForSel;
+        var menuWin = (menuDoc.defaultView || window);
+        // Register on the dialog's actual ownerDocument + window capture so host-page default button Enter behavior is intercepted.
+        menuDoc.addEventListener('mousedown', onDocDown, true);
+        menuDoc.addEventListener('touchstart', onDocDown, true);
+        menuDoc.addEventListener('keydown', onDocKey, true);
+        menuWin.addEventListener('keydown', onDocKey, true);
+        menuDoc.addEventListener('scroll', onRepo, true);
+        menuWin.addEventListener('resize', onRepo);
+        try { window.parent.addEventListener('resize', onRepo); } catch (_) {}
+
+
+        hostOpenSelect = { wrap: wrap, menu: menu, sel: sel, doc: menuDoc, onDocDown: onDocDown, onDocKey: onDocKey, onScroll: onRepo, onReposition: onRepo, win: menuWin };
         return;
       }
 
